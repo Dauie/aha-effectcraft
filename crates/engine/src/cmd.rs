@@ -63,6 +63,7 @@ mod render_queue;
 pub(crate) mod rig3d;
 pub mod roto_cmds;
 mod scene_detect;
+mod scoped_edit;
 pub mod scripts;
 mod settings;
 pub mod shape_stroke;
@@ -182,6 +183,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::library::specs());
         v.extend(edit::specs());
         v.extend(comp::specs());
+        v.push(scoped_edit::spec());
         v.extend(layer::specs());
         v.extend(styles::specs());
         v.extend(three_d::specs());

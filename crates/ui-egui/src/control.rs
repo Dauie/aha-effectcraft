@@ -242,6 +242,17 @@ pub fn handle(app: &mut EffectcraftApp, ctx: &egui::Context, req: &ControlReques
     }
     match req.method.as_str() {
         "engine.execute" | "ui.menu.invoke" => execute_command(app, ctx, &req.method, p),
+        #[cfg(target_arch = "wasm32")]
+        "editor.projectStamp" if p.as_object().is_some_and(|o| o.is_empty()) => ok(json!(app.session.project_stamp())),
+        #[cfg(target_arch = "wasm32")]
+        "editor.applyScopedEdit" => {
+            let Some(stamp) = p.get("expected").and_then(Value::as_str) else { return err("missing project stamp") };
+            let Some(edit) = p.get("edit").filter(|_| p.as_object().is_some_and(|o| o.len() == 2)) else { return err("expected only a stamp and an edit") };
+            match app.session.apply_scoped_edit(stamp, edit.clone()) {
+                Ok(next) => ok(json!(next)),
+                Err(e) => err(e),
+            }
+        }
         "engine.commands" => engine_commands(app, p),
         "ui.menu.list" => ok(serde_json::to_value(crate::menus::menu_items(app)).unwrap_or_default()),
         "ui.inspect" => ok(inspect(app, ctx)),

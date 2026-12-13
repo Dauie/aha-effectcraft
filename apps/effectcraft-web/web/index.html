@@ -112,6 +112,17 @@
       window.effectcraftLoad.wasmMs = performance.now() - t0;
       await ec.start("effectcraft_canvas");
       window.effectcraftLoad.readyMs = performance.now() - t0;
+      if (window === window.top && window.isSecureContext) {
+        try {
+          const context = document.modelContext;
+          if (context) {
+            const { registerEditorTools } = await import("./editor-tools.js");
+            await registerEditorTools(context, ec.request);
+          }
+        } catch {
+          console.warn("EffectCraft WebMCP tools are unavailable.");
+        }
+      }
     } catch (e) {
       const s = document.getElementById("status");
       if (s) { s.className = "err"; s.textContent = "EffectCraft failed to start:\n" + (e && e.stack || e); }

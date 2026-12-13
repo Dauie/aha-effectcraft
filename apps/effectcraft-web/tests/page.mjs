@@ -152,4 +152,38 @@ assert.equal(buttons()[1].textContent, "Reload Anyway");
 buttons()[1].onclick();
 assert.equal(reloads, 2);
 
+// The schema is descriptive. Check actual dispatch, errors, and partial registration.
+const { registerEditorTools } = await import(pathToFileURL(join(here, '../web/editor-tools.js')));
+const tools = new Map(), requests = [];
+let reply = '1:2';
+await registerEditorTools({ registerTool(tool, options) {
+  assert.equal(options.exposedTo, undefined);
+  tools.set(tool.name, tool);
+} }, async (method, params) => { requests.push([method, params]); if (reply instanceof Error) throw reply; return reply; });
+const stamp = tools.get('effectcraft_project_stamp'), move = tools.get('effectcraft_move_final_key_x'), trim = tools.get('effectcraft_shorten_one_frame');
+assert.equal(tools.size, 3);
+const expected = await stamp.execute({});
+assert.equal(await move.execute({ expected, comp: 4, layer: 8, x: 32 }), reply);
+assert.equal(await trim.execute({ expected, comp: 4 }), reply);
+assert.deepEqual(requests.splice(0), [
+  ['editor.projectStamp', {}],
+  ['editor.applyScopedEdit', { expected, edit: { action: 'moveFinalKeyX', comp: 4, layer: 8, x: 32 } }],
+  ['editor.applyScopedEdit', { expected, edit: { action: 'shortenOneFrame', comp: 4 } }],
+]);
+for (const input of [{ expected, comp: 4, upload: true }, { expected, comp: 1.5 }, { expected, comp: -1 }, { expected, comp: Number.MAX_SAFE_INTEGER + 1 }, { expected: 'a'.repeat(65), comp: 4 }, { comp: 4 }]) {
+  await assert.rejects(trim.execute(input), /Invalid editor tool input/);
+}
+await assert.rejects(move.execute({ expected, comp: 4, layer: 8, x: 2147483648 }), /Invalid editor tool input/);
+assert.deepEqual(requests, []);
+reply = new Error('Private engine diagnostic');
+await assert.rejects(trim.execute({ expected, comp: 4 }), { message: 'Editor request did not complete. Inspect the project before another edit.' });
+reply = 'unexpected project data';
+await assert.rejects(stamp.execute({}), { message: 'Editor request did not complete. Inspect the project before another edit.' });
+let firstSignal;
+await assert.rejects(registerEditorTools({ registerTool(_tool, { signal }) {
+  if (firstSignal) throw new Error('unavailable');
+  firstSignal = signal;
+} }, null), /unavailable/);
+assert.ok(firstSignal.aborted);
+await registerEditorTools(undefined, null);
 console.log("page: ok");

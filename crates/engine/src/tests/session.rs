@@ -9,6 +9,75 @@ fn demo() -> Session {
 }
 
 #[test]
+fn scoped_edits_require_the_current_project_and_revision() {
+    let mut s = Session::new();
+    let comp = s.execute("comp.new", json!({"duration": 0.1, "frameRate": 30})).unwrap()["comp"].clone();
+    let layer = s.execute("layer.newSolid", json!({"name": "Matte"})).unwrap()["layer"].clone();
+    let key = json!({"comp": comp, "layer": layer, "path": "transform/position", "time": 2.0/30.0, "value": [24,16,0]});
+    let mut first = key.clone();
+    first["time"] = json!(0);
+    first["value"] = json!([8, 10, 0]);
+    s.execute("prop.addKey", first).unwrap();
+    s.execute("prop.addKey", key.clone()).unwrap();
+    let prop = s.active_comp().unwrap().layers[0].props.prop("transform/position").unwrap();
+    s.state.selected_keys =
+        prop.keys.iter().map(|k| crate::KeyRef { layer: effectcraft_project::LayerId(layer.as_u64().unwrap()), prop: prop.uid, time: k.time }).collect();
+    let original = (*s.project).clone();
+    let journal_mark = s.journal.len();
+    let start = s.project_stamp();
+    let move_key = json!({"action":"moveFinalKeyX", "comp":comp, "layer":layer, "x":32});
+    let shorten = json!({"action":"shortenOneFrame", "comp":comp});
+    let after_move = s.apply_scoped_edit(&start, move_key.clone()).unwrap();
+    let keys = s.execute("prop.get", key.clone()).unwrap()["keys"].clone();
+    assert_eq!(keys[0]["value"], json!([8.0, 10.0, 0.0]));
+    assert_eq!(keys[1]["value"], json!([32.0, 16.0, 0.0]));
+    assert!(s.apply_scoped_edit(&after_move, move_key.clone()).is_err());
+    assert_eq!(after_move, s.project_stamp());
+    assert!(s.apply_scoped_edit(&start, shorten.clone()).is_err());
+    assert_eq!(s.apply_scoped_edit(&after_move, shorten.clone()).unwrap(), s.project_stamp());
+    assert_eq!(s.execute("comp.info", json!({"comp":comp})).unwrap()["duration"], 2.0 / 30.0);
+    assert_eq!(s.project.next_id, original.next_id);
+    let mut replay = Session::new();
+    replay.replace_project(original, None);
+    for (id, args) in &s.journal[journal_mark..] {
+        replay.execute_checked(id, args.clone()).unwrap();
+    }
+    assert!(replay.project.same_content(&s.project), "both scoped edits survive replay");
+    assert!(s.undo());
+    assert_eq!(s.execute("comp.info", json!({"comp":comp})).unwrap()["duration"], 0.1);
+    assert!(s.undo());
+    assert_eq!(s.execute("prop.get", key).unwrap()["keys"][1]["value"][0], 24.0);
+    let before_reopen = s.project_stamp();
+    s.replace_project((*s.project).clone(), None);
+    assert!(s.apply_scoped_edit(&before_reopen, move_key).is_err());
+    let reopened = s.project_stamp();
+    assert!(s.apply_scoped_edit(&reopened, json!({"action":"shortenOneFrame", "comp":comp, "upload":true})).is_err());
+    assert!(s.apply_scoped_edit(&reopened, json!({"action":"editAndSend", "comp":comp})).is_err());
+    assert_eq!(s.project_stamp(), reopened);
+}
+
+#[test]
+fn scoped_edits_reject_roving_paths_without_changing_the_project() {
+    let mut s = Session::new();
+    let comp = s.execute("comp.new", json!({"duration":1, "frameRate":30})).unwrap()["comp"].as_u64().unwrap();
+    let layer = s.execute("layer.newSolid", json!({})).unwrap()["layer"].as_u64().unwrap();
+    for (frame, x) in [(0, 0), (1, 4), (2, 8)] {
+        s.execute("prop.addKey", json!({"comp":comp,"layer":layer,"path":"transform/position","time":f64::from(frame)/30.0,"value":[x,0,0]})).unwrap();
+    }
+    s.edit("Set middle key roving", None, |p, _| {
+        let l = p.comp_mut(effectcraft_project::ItemId(comp)).unwrap().layer_mut(effectcraft_project::LayerId(layer)).unwrap();
+        l.props.prop_mut("transform/position").unwrap().keys[1].roving = true;
+        Ok(())
+    })
+    .unwrap();
+    let before = s.project.clone();
+    let stamp = s.project_stamp();
+    assert!(s.apply_scoped_edit(&stamp, json!({"action":"moveFinalKeyX","comp":comp,"layer":layer,"x":32})).is_err());
+    assert!(s.project.same_content(&before));
+    assert_eq!(s.project_stamp(), stamp);
+}
+
+#[test]
 fn demo_opens_and_renders() {
     let s = demo();
     let cid = s.active_comp_id().unwrap();

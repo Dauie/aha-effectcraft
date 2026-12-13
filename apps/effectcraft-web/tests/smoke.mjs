@@ -166,6 +166,24 @@ try {
     check(info.gpu.viewerOnGpu, "viewer frames on the GPU");
   }
 
+  // Verify the queued web handlers, not only the engine methods.
+  report.steps.scopedEdit = await js(`(async () => {
+    const stamp = () => effectcraft.request('editor.projectStamp', {});
+    const apply = args => effectcraft.request('editor.applyScopedEdit', args);
+    const comp = (await effectcraft.execute('comp.info', {})).id;
+    const initial = await stamp();
+    const edit = {action: 'shortenOneFrame', comp};
+    const rejected = async args => {try {await apply(args); return false} catch {return true}};
+    const extra = await rejected({expected: initial, edit, upload: true});
+    const invalidX = await rejected({expected: initial, edit: {action: 'moveFinalKeyX', comp, layer: 1, x: 0.5}});
+    const next = await apply({expected: initial, edit});
+    const stale = await rejected({expected: initial, edit});
+    const same = next === await stamp();
+    await effectcraft.execute('edit.undo', {});
+    return {extra, invalidX, stale, same, changed: initial !== next};
+  })()`);
+  check(Object.values(report.steps.scopedEdit).every(v => v === true), 'scoped web edits check the stamp and reject unsupported input');
+
   // Comp pixels through the API.
   const f = await js("effectcraft.renderFrame({max_side: 480}).then(r => ({w: r.width, h: r.height, pngBytes: atob(r.png).length}))");
   report.steps.renderFrame = f;

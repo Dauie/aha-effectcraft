@@ -20,6 +20,15 @@ fn check_rate(p: &Value, cmd: &str) -> Result<()> {
     }
 }
 
+pub(super) fn set_duration(c: &mut Comp, duration: Tick) {
+    if c.work_area.1 == c.duration {
+        c.work_area.1 = duration;
+    }
+    c.duration = duration;
+    c.work_area.1 = c.work_area.1.min(duration);
+    keep_work_area_ordered(c);
+}
+
 fn apply_settings(c: &mut Comp, p: &Value) {
     let (ow, oh) = (c.width, c.height);
     if let Some(w) = p.get("width").and_then(Value::as_u64) {
@@ -58,15 +67,8 @@ fn apply_settings(c: &mut Comp, p: &Value) {
         c.frame_rate = r;
     }
     if let Some(d) = f_p(p, "duration") {
-        let old = c.duration;
-        // Whole frames, at least one.
-        c.duration = c.frame_rate.snap_nearest(Tick::from_seconds_f64(d)).max(c.frame_rate.frame_duration());
-        if c.work_area.1 == old {
-            c.work_area.1 = c.duration;
-        }
-        c.work_area.1 = c.work_area.1.min(c.duration);
-        // A shorter composition must not leave the start past the end.
-        keep_work_area_ordered(c);
+        let duration = c.frame_rate.snap_nearest(Tick::from_seconds_f64(d)).max(c.frame_rate.frame_duration());
+        set_duration(c, duration);
     }
     if let Some(pa) = f_p(p, "pixelAspect") {
         c.pixel_aspect = limits::pixel_aspect(pa.max(limits::MIN_PIXEL_ASPECT));

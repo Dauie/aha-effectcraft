@@ -9,6 +9,16 @@ and on the user's machine.
 
 ## Build and run
 
+For the Aha editor package, run this command from the editor checkout with a trusted local Linux Docker builder. The build cache can retain inputs. Do not send the source to a remote builder without approval. Choose a new output directory for each candidate.
+
+```sh
+docker buildx build --file packaging/web/Dockerfile --output type=local,dest=dist/aha-editor-candidate .
+```
+
+The builder runs the existing `packaging/web/package.sh` and exports only the static ZIP. It provisions the Rust target and matching CLI inside the build environment. It does not install them on the host. Browser and store developers use a verified editor package; they do not run this command or need Docker for that package. Local test packages are unsigned. Do not use one as a qualified release.
+
+For direct editor development with an existing Rust toolchain:
+
 | Tool | Version | Install |
 |---|---|---|
 | Rust target | `wasm32-unknown-unknown` | `rustup target add wasm32-unknown-unknown` |
