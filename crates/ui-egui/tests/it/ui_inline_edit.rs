@@ -402,6 +402,51 @@ fn tab_commits_a_value_and_moves_to_the_next() {
     assert_eq!(value(&h, "effects/#2/slider"), [42.0]);
 }
 
+/// Everything typed quickly in one slow frame lands where the same keys land one by one.
+#[test]
+fn values_and_tabs_typed_in_one_frame_all_arrive() {
+    let (mut h, _) = harness();
+    let (layer, transform) = {
+        let s = &mut h.state_mut().session;
+        let l = s.execute("layer.newSolid", json!({"name": "Plate", "color": "#406080"})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("layer.select", json!({"layers": [l]})).unwrap();
+        let tr = s.active_comp().unwrap().layer(effectcraft_engine::project::LayerId(l)).unwrap().props.sub("transform").unwrap().uid;
+        (l, tr)
+    };
+    h.state_mut().ui.timeline.open_layers.insert(layer);
+    h.state_mut().ui.timeline.open_groups.insert(transform);
+    h.run_steps(3);
+    let prop = |h: &Harness<'_, EffectcraftApp>, path: &str| {
+        let s = &h.state().session;
+        let p = s.active_comp().unwrap().layer(effectcraft_engine::project::LayerId(layer)).unwrap().props.prop(path).unwrap().clone();
+        (p.uid, p.value.components())
+    };
+    let position = prop(&h, "transform/position").0;
+    let p = center(&h, &format!("timeline.prop.{position}.value.0"));
+    click(&mut h, p, 1);
+    let press = |key, modifiers| [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+    let letters = |t: &str| t.chars().map(|c| Event::Text(c.into())).collect::<Vec<_>>();
+    let shift = |m| vec![Event::ModifiersChanged(m)];
+    // Position X, Tab, Position Y, Tab, Scale, Shift+Tab, Position Y again, Enter.
+    let typed = [
+        letters("100"),
+        press(Key::Tab, Modifiers::NONE).to_vec(),
+        letters("50"),
+        press(Key::Tab, Modifiers::NONE).to_vec(),
+        letters("200"),
+        shift(Modifiers::SHIFT),
+        press(Key::Tab, Modifiers::SHIFT).to_vec(),
+        shift(Modifiers::NONE),
+        letters("60"),
+        press(Key::Enter, Modifiers::NONE).to_vec(),
+    ];
+    h.input_mut().events.extend(typed.concat());
+    h.run_steps(40);
+    assert_eq!(prop(&h, "transform/position").1[..2], [100.0, 60.0]);
+    assert_eq!(prop(&h, "transform/scale").1[..2], [200.0, 200.0]);
+    assert!(!h.ctx.egui_wants_keyboard_input(), "Enter ends the typing");
+}
+
 /// #3195: a value field reads typed arithmetic, as in After Effects: `960/2` sets 480, a leading
 /// `*` applies to the value shown, and text that is no number (a division by zero) keeps the
 /// value with no undo step. In the Timeline and in Effect Controls.

@@ -51,6 +51,11 @@ fn focus_id() -> egui::Id {
     egui::Id::unique("viewer-text-focus")
 }
 
+/// Whether typing goes into the text being edited in the viewer.
+pub(crate) fn has_keyboard(app: &EffectcraftApp, ctx: &egui::Context) -> bool {
+    app.session.state.text_edit.is_some() && ctx.memory(|m| m.has_focus(focus_id()))
+}
+
 /// The immutable identity of one text-edit IME target.
 ///
 /// The layer and the edit-session token are the whole owner. Caret, selection, text, revision

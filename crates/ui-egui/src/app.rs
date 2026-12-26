@@ -68,6 +68,7 @@ impl EffectcraftApp {
             ui_pass_seq: 0,
             want_paint: false,
             synthetic_in_flight: false,
+            keystrokes: Default::default(),
             synthetic_in_flight_events: vec![],
             last_viewer_scale: None,
             control_rx: None,
@@ -205,6 +206,11 @@ impl eframe::App for EffectcraftApp {
         self.before_input(ctx);
         raw_input.events.append(&mut self.forwarded.events);
         raw_input.dropped_files.append(&mut self.forwarded.files);
+        // Queued synthetic input comes in frames of its own (`feed_synthetic`).
+        if !self.synthetic_in_flight {
+            let place = if crate::panels::viewer_text::has_keyboard(self, ctx) { keystrokes::Place::Field } else { keystrokes::Place::of(ctx) };
+            self.keystrokes.hand_over(ctx, raw_input, place);
+        }
         let injected = self.synthetic_in_flight || !self.synthetic.is_empty();
         // Only a pass that can draw may receive synthetic input: `Context::run_ui` applies
         // everything the hook feeds to its input state, so a pass that cannot draw (fonts still
