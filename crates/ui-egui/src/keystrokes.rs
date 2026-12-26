@@ -272,6 +272,9 @@ impl Keystrokes {
                     self.held = None;
                 }
                 raw.latin_layout_chars.extend(physical_key.zip(latin).filter(|_| *pressed));
+            } else if event == Event::WindowFocused(false) {
+                // Its release goes to another window.
+                self.held = None;
             }
             raw.events.push(event);
         }

@@ -204,6 +204,10 @@ fn a_key_held_over_many_frames_is_not_delayed() {
             assert!(!split(&mut keys, &mut raw, Place::Keys, false, pass), "{held:?}");
             assert_eq!(raw, sent);
         }
+        // Its release may go to another window: the next press is a new one and waits for a field.
+        split(&mut keys, &mut vec![Event::WindowFocused(false)], Place::Keys, false, 20);
+        let mut raw = if held == Key::Space { vec![text(" "), key(held, true, Modifiers::NONE)] } else { vec![key(held, true, Modifiers::NONE)] };
+        assert!(split(&mut keys, &mut raw, Place::Keys, false, 21), "{held:?}");
     }
 }
 
