@@ -13,7 +13,7 @@ use effectcraft_engine::project::Footage;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
-use crate::store::Store;
+use crate::store::{Outputs, Store};
 
 /// The page's store (each worker has its own, unpersisted).
 pub static STORE: LazyLock<Arc<Store>> = LazyLock::new(|| {
@@ -22,7 +22,7 @@ pub static STORE: LazyLock<Arc<Store>> = LazyLock::new(|| {
     s
 });
 /// Render outputs written since the last [`flush_downloads`].
-static OUTPUTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static OUTPUTS: Mutex<Outputs> = Mutex::new(Outputs::new());
 /// Saves that write to browser storage only (no download): `api.saveToBrowser`.
 static QUIET: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -55,7 +55,7 @@ pub fn save_quietly(path: &str) {
 /// downloaded at the next [`flush_downloads`].
 pub fn add_output(path: &str, data: Arc<[u8]>) {
     STORE.put_file(path, data, false);
-    OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_string());
+    OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(path);
 }
 
 /// The table path for a picked/dropped file name.
@@ -65,7 +65,7 @@ pub fn path_for(name: &str) -> String {
 }
 
 fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("effectcraft-output")
+    path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("aha-parallax-output")
 }
 
 fn mime(name: &str) -> &'static str {
@@ -195,12 +195,15 @@ pub fn export_sink() -> Arc<effectcraft_export::Sink> {
     Arc::new(|path: &str, data: Vec<u8>| add_output(path, data.into()))
 }
 
-/// Download the render outputs written since the last call.
-pub fn flush_downloads() {
-    let paths = std::mem::take(&mut *OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    let mut out: Vec<(String, Arc<[u8]>)> = paths.into_iter().filter_map(|p| get(&p).map(|d| (file_name(&p).to_string(), d))).collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out.dedup_by(|a, b| a.0 == b.0);
+/// Whether render outputs still wait for their download.
+pub fn outputs_waiting() -> bool {
+    !OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+}
+
+/// Download the render outputs written since the last call, once no render is running.
+pub fn flush_downloads(rendering: bool) {
+    let ready = OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(rendering);
+    let out: Vec<(String, Arc<[u8]>)> = ready.into_iter().filter_map(|(name, path)| get(&path).map(|d| (name, d))).collect();
     let r = match out.len() {
         0 => return,
         1 => download(&out[0].0, &out[0].1),
@@ -277,19 +280,25 @@ pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Vec<String>) + 'stat
     Ok(())
 }
 
-/// Read browser files into the table (asynchronously); `then` gets their table paths.
+/// Read browser files into the table (asynchronously); `then` gets their table paths. Footage never
+/// replaces other footage of the same name ([`Store::free_folder`]).
 pub fn read_files(picked: Vec<web_sys::File>, then: impl FnOnce(Vec<String>) + 'static) {
     wasm_bindgen_futures::spawn_local(async move {
-        let mut paths = Vec::new();
+        let mut read: Vec<(String, Arc<[u8]>)> = Vec::new();
         for f in picked {
             match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
-                Ok(buf) => {
-                    let path = path_for(&f.name());
-                    put(&path, js_sys::Uint8Array::new(&buf).to_vec().into());
-                    paths.push(path);
-                }
+                Ok(buf) => read.push((path_for(&f.name()), js_sys::Uint8Array::new(&buf).to_vec().into())),
                 Err(e) => log::warn!("cannot read {}: {e:?}", f.name()),
             }
+        }
+        let (projects, media): (Vec<_>, Vec<_>) = read.into_iter().partition(|(p, _)| p.to_ascii_lowercase().ends_with(".ecproj"));
+        let named: Vec<(String, Arc<[u8]>)> = media.into_iter().map(|(p, d)| (p.trim_start_matches('/').to_string(), d)).collect();
+        let folder = STORE.free_folder(&named);
+        let files = projects.into_iter().chain(named.into_iter().map(|(n, d)| (format!("{folder}/{n}"), d)));
+        let mut paths = Vec::new();
+        for (path, data) in files {
+            put(&path, data);
+            paths.push(path);
         }
         then(paths);
     });

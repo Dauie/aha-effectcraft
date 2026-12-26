@@ -557,26 +557,15 @@ try {
   check(tone === "ok", `tone.wav after reload: ${tone}`);
   report.steps.persistence.openRecent = reopened;
 
-  // PWA: manifest, service worker in control, and an offline reload.
-  const pwa = await js(`(async () => {
-    const m = await (await fetch("manifest.webmanifest")).json();
-    const reg = await navigator.serviceWorker.getRegistration();
-    const keys = await caches.keys();
-    const cached = keys.length ? (await (await caches.open(keys[0])).keys()).length : 0;
-    return {manifest: m.name, icons: m.icons.length, display: m.display, sw: !!(reg && reg.active), controlled: !!navigator.serviceWorker.controller, caches: keys, cached};
-  })()`);
-  check(pwa.sw && pwa.cached > 4, `service worker: ${JSON.stringify(pwa)}`);
-  await send("Network.enable", {});
-  await send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  await send("Page.reload", {});
-  await sleep(500);
-  const offline = await ready();
-  const info3 = await js("effectcraft.info()");
-  await send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  report.steps.pwa = { ...pwa, offlineLoad: offline, offlineControlled: info3.serviceWorker, crossOriginIsolated: info3.crossOriginIsolated };
-  check(info3.serviceWorker, "offline reload served by the service worker");
-  check(info3.crossOriginIsolated, "cross-origin isolated under the service worker");
-  report.steps.final2 = { screenshot: await shot("03-offline") };
+  // The host adds the manifest and any worker for offline use; the build brings none.
+  const own = await js(`(async () => ({
+    manifest: (await fetch("manifest.webmanifest")).status,
+    workers: (await navigator.serviceWorker.getRegistrations()).length,
+    isolated: self.crossOriginIsolated,
+  }))()`);
+  check(own.manifest === 404 && own.workers === 0, `no manifest or service worker of its own: ${JSON.stringify(own)}`);
+  check(own.isolated, "cross-origin isolated with the server's headers");
+  report.steps.final2 = { ...own, screenshot: await shot("03-final") };
 } catch (e) {
   failed = true;
   report.error = String(e?.stack || e);

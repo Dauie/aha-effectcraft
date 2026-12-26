@@ -512,7 +512,7 @@ pub fn to_dotlottie(res: &ExportResult, id: &str) -> Vec<u8> {
 pub fn try_to_dotlottie(res: &ExportResult, id: &str) -> Result<Vec<u8>, LottieError> {
     let id: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
     let id = if id.is_empty() { "animation".to_string() } else { id };
-    let manifest = json!({"version": "1", "generator": "EffectCraft", "author": "", "animations": [{"id": id, "speed": 1, "loop": true}]});
+    let manifest = json!({"version": "1", "generator": "Aha Parallax", "author": "", "animations": [{"id": id, "speed": 1, "loop": true}]});
     crate::zip::try_store(&[
         ("manifest.json".into(), serde_json::to_vec(&manifest).map_err(|e| LottieError::Invalid(e.to_string()))?),
         (format!("animations/{id}.json"), serde_json::to_vec(&res.json).map_err(|e| LottieError::Invalid(e.to_string()))?),

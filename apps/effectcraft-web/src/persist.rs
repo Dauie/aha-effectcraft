@@ -22,6 +22,8 @@ use crate::store::{SNAPSHOT, SNAPSHOT_META, SnapshotMeta, WebConfig};
 
 #[wasm_bindgen(module = "/js/host.js")]
 extern "C" {
+    #[wasm_bindgen(js_name = holdSession)]
+    fn hold_session_js() -> js_sys::Promise;
     #[wasm_bindgen(js_name = storeOpen)]
     fn store_open(prefer: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_name = storeLoadAll)]
@@ -63,6 +65,17 @@ pub fn last_error() -> Option<String> {
 /// A JavaScript error (a rejected promise's reason) as text.
 pub(crate) fn js_err(e: JsValue) -> String {
     e.as_string().or_else(|| js_sys::Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string())).unwrap_or_else(|| format!("{e:?}"))
+}
+
+/// Whether this tab is the one that keeps its work in browser storage. Two tabs on one storage
+/// would replace each other's session and files, so a second tab works from memory.
+pub async fn hold_session() -> bool {
+    JsFuture::from(hold_session_js()).await.ok().and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// Whether a change has not reached browser storage yet.
+pub fn writing() -> bool {
+    FLUSHING.with(Cell::get) || STORE.lock().has_pending()
 }
 
 /// Open the browser storage and read everything into the store. `prefer` forces a backend

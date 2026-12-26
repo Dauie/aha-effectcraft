@@ -16,26 +16,24 @@ and on the user's machine.
 | wasm-opt (optional) | any recent binaryen | `brew install binaryen`; used by `cargo xtask web` when found |
 
 ```sh
-cargo xtask web                 # release build → <target>/web/dist
+cargo xtask web                 # web-release build → <target>/web/dist
 cargo xtask web --dev           # unoptimised build (faster to compile, slow to run)
 cargo xtask web --serve 8765    # build, then serve dist on http://127.0.0.1:8765/
 ```
 
 `<target>` is `$CARGO_TARGET_DIR` or `target`. `dist` holds `index.html`, `effectcraft_web.js` +
 `effectcraft_web_bg.wasm` (+ `snippets/`, the browser glue `js/host.js`), `worker.js`,
-`audio-worklet.js`, `sw.js` (its precache list and version filled in by the build),
-`manifest.webmanifest`, `favicon.svg` and `icon-256.png` / `icon-512.png` (copied from
-`assets/app-icon`). `--serve` is a tiny localhost-only static server that sends
+`audio-worklet.js`, `start.js` and `editor.css` (the page has no inline script or style, so a strict
+content security policy holds), `effectcraft-config.json` and `favicon.svg`. `--serve` is a tiny localhost-only static server that sends
 `Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy` for cross-origin isolation
 during development. These headers are optional for the shipped build, which uses
 independent workers. Any static server works (`python3 -m http.server -d target/web/dist 8765`);
 serve `.wasm` as `application/wasm`. See [hosting requirements](../packaging/web/README.md).
-Service workers need a secure context: `https://`, or `http://localhost` / `127.0.0.1`.
 
 The release `.wasm` is about 58 MB before `wasm-opt` (v0.3.1; code: the effects, codecs, the
 expression engine and the UI; data, mostly the bundled fonts; function names for readable
-panics). Served compressed it is about 17 MB with gzip or 10 MB with Brotli, and the service
-worker caches it after the first visit. Its name doesn't change between releases, so hosts
+panics). Served compressed it is about 17 MB with gzip or 10 MB with Brotli, and
+its name doesn't change between releases, so hosts
 revalidate it rather than caching it for long (`packaging/web/README.md`).
 
 On other targets the web crate holds only its portable storage model (`store.rs`, unit-tested by
@@ -47,7 +45,7 @@ project instead of the last session), `?home` (show the start screen), `?storage
 `?storage=memory` (force a storage backend), `?noworkers` (render, analyse and draw viewer
 frames on the page's thread), `?frameworkers=N` (frame workers, default 2; 0 = viewer frames on
 the page's thread), `?nogpuworkers` (frame and job workers render on their CPU, without a WebGPU
-device of their own), `?nosw` (don't register the service worker).
+device of their own).
 
 ## How the desktop pieces map to the browser
 
@@ -393,13 +391,15 @@ media, auto-saves and saved projects. Agents use the same through engine command
 The widgets have automation ids `settings.storage.backend`, `.usage`, `.diskCache`, `.persist`
 and `.clear.<what>`.
 
-### Offline and install (PWA)
+### Leaving the page, and a second tab
 
-`manifest.webmanifest` (name, icons, standalone display) makes the app installable; `sw.js`
-precaches every file of the build into a cache named after the build's hash, serves them
-cache-first, and drops older caches when a new build activates. Cached responses preserve
-any isolation headers the server supplied. After the
-first visit the app loads without a network.
+The browser asks before the page is closed or reloaded while the project has unsaved changes, a
+render runs, or a change has not reached browser storage. Only the first tab keeps its session and
+files in browser storage (a Web Lock, `aha-parallax-session`); a second one works from memory and
+says so. Footage never replaces stored footage of the same name with other bytes: the new batch is
+stored in its own folder (`/2/clip.mp4`).
+
+The build has no service worker and no manifest of its own: the page's host adds what it needs.
 
 ## `window.effectcraft`: the agent / test API
 
@@ -419,7 +419,7 @@ with the method's `result`, errors reject with the message.
 | `effectcraft.listStored()` | `{backend, usage, quota, persisted, pending, files: [{path, size, modified}], config: [name]}` |
 | `effectcraft.removeStored(path)` | delete a stored file |
 | `effectcraft.flush()` | resolves once every change is written to browser storage; rejects when a write failed (quota exceeded…: the change stays pending and is retried) |
-| `effectcraft.info()` | graphics backend, `gpu`, `storage`, `audio` (`{state, sampleRate, backend, posted, played, underruns}`), `workers`, `frameWorkers`, `diskCache`, `restored`, `webgpu`, `serviceWorker`, version, `crossOriginIsolated`, load timings |
+| `effectcraft.info()` | graphics backend, `gpu`, `storage`, `audio` (`{state, sampleRate, backend, posted, played, underruns}`), `workers`, `frameWorkers`, `diskCache`, `restored`, `webgpu`, version, `crossOriginIsolated`, load timings |
 | `effectcraft.workerFrameCheck(params)` | a frame rendered in a frame worker (its GPU by default) against the page's CPU render: `{width, height, maxDiff, meanDiff, over4, workerMs}` |
 
 `window.effectcraftLoad` holds `{wasmMs, readyMs}` (module fetch + compile, and until the app runs).

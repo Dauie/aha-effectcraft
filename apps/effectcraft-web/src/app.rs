@@ -18,6 +18,8 @@ extern "C" {
     fn show_device_lost(message: &str, kept: bool);
     #[wasm_bindgen(js_name = installCanvasShortcuts)]
     fn install_canvas_shortcuts(canvas: &web_sys::HtmlCanvasElement);
+    #[wasm_bindgen(js_name = holdLeave)]
+    fn hold_leave(unsaved: bool);
 }
 
 /// Work for the UI thread with access to the app (posted by async tasks: picked files…).
@@ -81,7 +83,17 @@ pub(crate) fn open_or_import(app: &mut EffectcraftApp, paths: Vec<String>) {
     }
 }
 
-/// The eframe app: the shared EffectCraft UI plus the browser host's per-frame duties.
+/// Files dropped on the page. A dropped project asks about unsaved changes first, as File ▸ Open does.
+fn open_dropped(app: &mut EffectcraftApp, paths: Vec<String>) {
+    let project = paths.iter().rfind(|p| p.to_ascii_lowercase().ends_with(".ecproj")).cloned();
+    let ctx = CTX.with(|c| c.borrow().clone());
+    let (Some(project), Some(ctx), true) = (project, ctx, app.session.is_dirty()) else { return open_or_import(app, paths) };
+    if let Err(e) = effectcraft_ui_egui::menus::invoke(app, &ctx, "file.open", json!({"path": project})) {
+        app.ui.status = e;
+    }
+}
+
+/// The eframe app: the shared UI plus the browser host's per-frame duties.
 pub struct WebApp {
     pub app: EffectcraftApp,
     /// Keep the session snapshot (off with `?empty`; off with an explicit `"demo"` startup until
@@ -107,7 +119,7 @@ impl eframe::App for WebApp {
         let dropped_files = std::mem::take(&mut raw_input.dropped_files);
         let dropped: Vec<web_sys::File> = dropped_files.iter().filter_map(|f| f.web_file().cloned()).collect();
         if !dropped.is_empty() {
-            files::read_files(dropped, |paths| post(move |app| open_or_import(app, paths)));
+            files::read_files(dropped, |paths| post(move |app| open_dropped(app, paths)));
         }
         self.app.raw_input_hook(ctx, raw_input);
     }
@@ -128,7 +140,10 @@ impl eframe::App for WebApp {
         }
         api::poll_replies();
         // Render Queue outputs written this frame (here or by a worker) → downloads.
-        files::flush_downloads();
+        let rendering = self.app.session.is_rendering();
+        files::flush_downloads(rendering);
+        // The browser asks before the page goes while something would be lost.
+        hold_leave(self.app.session.is_dirty() || rendering || files::outputs_waiting() || persist::writing());
         // The user's own work after a demo start is worth keeping too: turn the snapshot on.
         if self.demo_start && (self.app.session.path.is_some() || self.app.session.is_dirty()) {
             self.demo_start = false;
@@ -151,6 +166,7 @@ impl eframe::App for WebApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
+        crate::aha_handoff::after_editor(ui);
     }
 }
 
@@ -239,6 +255,16 @@ fn install_hooks(app: &mut EffectcraftApp) {
 /// Entry point (called by the page's bootstrap script once the wasm module is instantiated).
 #[wasm_bindgen]
 pub async fn start(canvas_id: String) -> Result<(), JsValue> {
+    if !crate::aha_handoff::accepts_page() {
+        crate::aha_handoff::started(false);
+        return Err("this page is not Aha Parallax".into());
+    }
+    let result = run(canvas_id).await;
+    crate::aha_handoff::started(result.is_ok());
+    result
+}
+
+async fn run(canvas_id: String) -> Result<(), JsValue> {
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     // Match System follows `?lang=` in the address, then the browser's languages; a language
     // chosen in Settings still wins.
@@ -255,7 +281,9 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     // Monotonic (performance.now) rather than the wall clock: a system-time jump must not turn
     // the storage-load report negative or huge.
     let t0 = web_time::Instant::now();
-    let stored = match persist::load(&query_value("storage").unwrap_or_default()).await {
+    let only_tab = persist::hold_session().await;
+    let storage = if only_tab { query_value("storage").unwrap_or_default() } else { "memory".to_string() };
+    let stored = match persist::load(&storage).await {
         Ok(n) => n,
         Err(e) => {
             log::warn!("browser storage unavailable: {e}");
@@ -317,6 +345,9 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 api::set_info("restored", json!(restored));
                 // The ScriptUI panels open on the last visit open again.
                 let _ = session.execute("window.restoreScriptPanels", json!({}));
+                if !only_tab {
+                    session.toast("Aha Parallax is already open in another tab. This tab keeps nothing in the browser: save your project before you close it.");
+                }
                 let mut app = EffectcraftApp::new(session);
                 app.set_gpu_failure_bridge(gpu_failures);
                 app.ui.start_screen = home;

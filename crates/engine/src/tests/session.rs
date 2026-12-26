@@ -536,25 +536,13 @@ fn save_and_open_roundtrip() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Every Help ▸ documentation page opens a file that is in the repository (#2696: Expression Reference opened a 404).
+/// The one address the Help commands open is the source of the project this edition is made from.
 #[test]
-fn help_docs_pages_exist_in_the_repository() {
-    // Each page is a manifest-relative literal so `cargo xtask ci --affected` runs this test when one changes.
-    let pages = [
-        (None, concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")),
-        (Some("help"), concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md")),
-        (Some("scripting"), concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/control-protocol.md")),
-        (Some("expressions"), concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/scripting-parity.md")),
-        (Some("effects"), concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/effects.md")),
-        (Some("agents"), concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/agents.md")),
-    ];
-    for (page, file) in pages {
-        let mut s = Session::default();
-        let params = page.map_or_else(|| json!({}), |p| json!({"page": p}));
-        let url = s.execute("help.docs", params).unwrap()["url"].as_str().unwrap().to_owned();
-        let path = file.rsplit_once("/../../").unwrap().1;
-        assert_eq!(url, format!("https://github.com/storytold/effectcraft/blob/main/{path}"), "{page:?}");
-        assert!(std::path::Path::new(file).is_file(), "{page:?} opens {url}, which is not in the repository");
+fn help_opens_only_the_original_source() {
+    let mut s = Session::default();
+    assert_eq!(s.execute("help.originalSource", json!({})).unwrap()["url"], crate::links::ORIGINAL_SOURCE);
+    for gone in ["help.docs", "help.discord", "help.website", "help.appPage", "help.github", "help.reportIssue", "help.onlineTutorials"] {
+        assert!(s.execute(gone, json!({})).is_err(), "{gone}");
     }
 }
 

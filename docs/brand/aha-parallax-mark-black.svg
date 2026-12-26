@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><title>Aha Parallax</title>
+<path d="M63 198C170 198 79 59 193 59" fill="none" stroke="#000000" stroke-width="35" stroke-linecap="round"/>
+<circle cx="52" cy="198" r="33" fill="#000000"/>
+<circle cx="198" cy="59" r="38" fill="#000000"/>
+<path d="M53 143V56H141" fill="none" stroke="#000000" stroke-width="19" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="53" cy="56" r="21" fill="#000000"/>
+<path d="M198 120V198H105" stroke="#000000" stroke-width="19" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<circle cx="198" cy="198" r="21" fill="#000000"/>
+</svg>

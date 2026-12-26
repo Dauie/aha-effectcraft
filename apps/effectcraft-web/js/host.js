@@ -713,7 +713,7 @@ export function showDeviceLost(message, kept) {
   title.textContent = "The graphics device was lost";
   const text = document.createElement("p");
   text.textContent =
-    "EffectCraft can't update the display any more. Your project is still open. " +
+    "Aha Parallax can't update the display any more. Your project is still open. " +
     (kept ? "Reload to continue: the project and its unsaved changes come back." : "This session isn't kept in browser storage: save the project before you reload.");
   const detail = document.createElement("small");
   detail.textContent = message;
@@ -727,6 +727,7 @@ export function showDeviceLost(message, kept) {
   const reload = document.createElement("button");
   reload.textContent = "Reload";
   reload.onclick = async () => {
+    leaving = kept;
     reload.disabled = true;
     try {
       await self.effectcraft.flush();
@@ -734,7 +735,10 @@ export function showDeviceLost(message, kept) {
       text.textContent = `Writing to browser storage failed (${e?.message || e}). Save the project, or reload anyway and lose the changes.`;
       reload.textContent = "Reload Anyway";
       reload.disabled = false;
-      reload.onclick = () => location.reload();
+      reload.onclick = () => {
+        leaving = true;
+        location.reload();
+      };
       return;
     }
     location.reload();
@@ -743,4 +747,37 @@ export function showDeviceLost(message, kept) {
   buttons.append(save, reload);
   box.append(title, text, detail, buttons);
   document.body.append(box);
+}
+
+// ------------------------------------------------------------------ work that would be lost
+
+let unsaved = false;
+let leaving = false; // the person chose to reload and has been told what that means
+
+/// Whether the browser asks before the page is closed or reloaded.
+export function holdLeave(on) {
+  unsaved = on;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", (e) => {
+    if (unsaved && !leaving) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+}
+
+/// Resolves to whether this tab may keep its work in browser storage: true for the first tab, which
+/// holds the lock until it closes. After a reload the old page may need a moment to let go.
+export async function holdSession() {
+  if (!navigator.locks) return true;
+  return new Promise((resolve) => {
+    navigator.locks
+      .request("aha-parallax-session", { signal: AbortSignal.timeout(1500) }, () => {
+        resolve(true);
+        return new Promise(() => {});
+      })
+      .catch((e) => resolve(e?.name !== "TimeoutError" && e?.name !== "AbortError"));
+  });
 }

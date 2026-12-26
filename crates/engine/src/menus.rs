@@ -532,8 +532,8 @@ fn effect_categories() -> Vec<MenuNode> {
 
 /// The After Effects menu layout. Labels use "..." like AE's macOS menus.
 pub const TREE: &str = r#"
-[mac] EffectCraft
-  About EffectCraft... | app.about
+[mac] Aha Parallax
+  About Aha Parallax... | app.about
   ---
   Settings...
     General... | app.settings {"page":"general"} | Cmd+Alt+;
@@ -554,11 +554,11 @@ pub const TREE: &str = r#"
     3D... | app.settings {"page":"3d"}
     Scripting & Expressions... | app.settings {"page":"scripting"}
   ---
-  Hide EffectCraft | app.hide
+  Hide Aha Parallax | app.hide
   Hide Others | app.hideOthers
   Show All | app.showAll
   ---
-  Quit EffectCraft | app.quit
+  Quit Aha Parallax | app.quit
 File
   New
     New Project | file.newProject
@@ -585,7 +585,7 @@ File
     File... | file.import
     Multiple Files... | file.importMultiple
     Adobe After Effects Project... | file.importAep
-    EffectCraft Project... | file.importProject
+    Aha Parallax Project... | file.importProject
     Timeline Interchange File... | file.importTimeline
     Vanishing Point (.vpe)... | file.importVanishingPoint
     Placeholder... | file.importPlaceholder
@@ -1302,29 +1302,18 @@ Window
   VR Comp Editor | window.panel {"panel":"vrCompEditor"}
   @dynamic:scriptPanels
 Help
-  EffectCraft Help... | help.docs {"page":"help"} | F1
-  Scripting Help... | help.docs {"page":"scripting"}
-  Expression Reference... | help.docs {"page":"expressions"}
-  Effect Reference... | help.docs {"page":"effects"}
   Animation Presets... | anim.browsePresets
   Keyboard Shortcuts... | app.keyboardShortcuts
   ---
   In-App Tutorials... | help.inAppTutorials
-  Online Tutorials... | help.onlineTutorials
   ---
   System Compatibility Report... | help.systemReport
   Enable Logging | help.enableLogging
   Reveal Logging File | help.revealLogFile
   ---
-  Join the ArtCraft Discord... | help.discord
-  Provide Feedback... | help.reportIssue
-  ---
-  ArtCraft Website | help.website
-  EffectCraft Home Page | help.appPage
-  EffectCraft on GitHub | help.github
   Open Demo Project | file.openDemoProject
   [!mac] ---
-  [!mac] About EffectCraft... | app.about
+  [!mac] About Aha Parallax... | app.about
 "#;
 
 #[cfg(test)]

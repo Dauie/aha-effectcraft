@@ -481,7 +481,7 @@ impl Helper {
             }
             Ok(Reply::Hello { version, .. }) => {
                 c.stop();
-                return Err(format!("the helper speaks protocol {version}; this EffectCraft speaks {PROTOCOL_VERSION}"));
+                return Err(format!("the helper speaks protocol {version}; this Aha Parallax speaks {PROTOCOL_VERSION}"));
             }
             Ok(Reply::Error { message }) => {
                 c.stop();

@@ -12,7 +12,7 @@
 //! | Key | What |
 //! |---|---|
 //! | `config/<name>` | settings (`prefs.json`), shortcut presets, the recovery sentinel, the session snapshot |
-//! | `files<path>` | the virtual file table: imported media, saved projects, auto-saves (`/EffectCraft Auto-Save/…`) |
+//! | `files<path>` | the virtual file table: imported media, saved projects, auto-saves (`/Aha Parallax Auto-Save/…`) |
 //!
 //! Render outputs go into the file table unpersisted (they download instead).
 //!
@@ -169,6 +169,54 @@ pub fn typed_save_name(default: &str, typed: Option<String>) -> Option<String> {
     }
 }
 
+/// Render outputs waiting for their download. A worker sends an image sequence file by file, over
+/// many frames of the page, so nothing leaves before the render has ended: otherwise the first
+/// pictures went out on their own and the `.zip` lacked them.
+#[derive(Debug, Default)]
+pub struct Outputs {
+    paths: Vec<String>,
+}
+
+impl Outputs {
+    pub const fn new() -> Self {
+        Self { paths: Vec::new() }
+    }
+
+    pub fn add(&mut self, path: &str) {
+        self.paths.push(path.to_string());
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    /// The outputs to download now, as (file name, path) in name order; none while `rendering`.
+    /// A path written twice is one output; two outputs of the same name both stay (`a.png`, `a (2).png`).
+    pub fn take(&mut self, rendering: bool) -> Vec<(String, String)> {
+        if rendering {
+            return Vec::new();
+        }
+        let mut paths = std::mem::take(&mut self.paths);
+        paths.sort();
+        paths.dedup();
+        let mut out: Vec<(String, String)> = Vec::with_capacity(paths.len());
+        let mut used = std::collections::BTreeSet::new();
+        for path in paths {
+            let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("aha-parallax-output");
+            let (stem, ext) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
+            let mut free = name.to_string();
+            let mut n = 2;
+            while !used.insert(free.clone()) {
+                free = format!("{stem} ({n}){ext}");
+                n += 1;
+            }
+            out.push((free, path));
+        }
+        out.sort();
+        out
+    }
+}
+
 /// FNV-1a 64. Computed when a disk-cache key first needs the file, not on every write.
 fn content_hash(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -248,6 +296,24 @@ impl Store {
         self.lock().get(&file_key(path)).map(|e| (e.data.clone(), e.version))
     }
 
+    /// The folder for a batch of picked or dropped files: `""`, or `/2`, `/3`… when one of them has
+    /// the name of a stored file with other bytes. Projects find their footage by path, so storing
+    /// the new file under the old path would replace the footage of the open project and of every
+    /// saved one. The batch stays together, because an image sequence is found by its folder.
+    pub fn free_folder(&self, files: &[(String, Arc<[u8]>)]) -> String {
+        let mirror = self.lock();
+        let taken = |folder: &str| {
+            files.iter().any(|(name, data)| mirror.get(&file_key(&format!("{folder}/{name}"))).is_some_and(|e| e.data[..] != data[..]))
+        };
+        let mut folder = String::new();
+        let mut n = 2;
+        while taken(&folder) {
+            folder = format!("/{n}");
+            n += 1;
+        }
+        folder
+    }
+
     pub fn remove_file(&self, path: &str) -> bool {
         let r = self.lock().remove(&file_key(path));
         self.changed();
@@ -300,7 +366,7 @@ pub enum FileKind {
     Project,
     /// Imported footage and everything else.
     Media,
-    /// Auto-saves (`/EffectCraft Auto-Save/…`, or `… auto-save N.ecproj`).
+    /// Auto-saves (`/Aha Parallax Auto-Save/…`, or `… auto-save N.ecproj`).
     AutoSave,
 }
 
@@ -311,7 +377,7 @@ impl FileKind {
             return FileKind::Media;
         }
         let name = lower.rsplit('/').next().unwrap_or(&lower);
-        if lower.contains("/effectcraft auto-save/") || name.contains(" auto-save ") { FileKind::AutoSave } else { FileKind::Project }
+        if lower.contains("/aha parallax auto-save/") || name.contains(" auto-save ") { FileKind::AutoSave } else { FileKind::Project }
     }
 
     /// `storage.clear` / `storage.info` name.
@@ -329,7 +395,7 @@ impl FileKind {
 }
 
 /// Settings and friends ([`ConfigStore`]) in the store; auto-saves ([`FileOps`]) in its file
-/// table, under `/` (untitled projects auto-save to `/EffectCraft Auto-Save/`).
+/// table, under `/` (untitled projects auto-save to `/Aha Parallax Auto-Save/`).
 pub struct WebConfig {
     store: Arc<Store>,
     files: WebFiles,
@@ -463,12 +529,50 @@ mod tests {
     }
 
     #[test]
+    fn a_sequence_downloads_whole_after_the_render() {
+        let mut o = Outputs::new();
+        o.add("/matte_0000.png");
+        assert!(o.take(true).is_empty(), "nothing leaves while the worker still sends pictures");
+        o.add("/matte_0002.png");
+        o.add("/matte_0001.png");
+        o.add("/matte_0001.png");
+        let names: Vec<String> = o.take(false).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["matte_0000.png", "matte_0001.png", "matte_0002.png"]);
+        assert!(o.is_empty() && o.take(false).is_empty());
+    }
+
+    #[test]
+    fn outputs_of_the_same_name_are_all_kept() {
+        let mut o = Outputs::new();
+        o.add("/a/shot.mov");
+        o.add("/b/shot.mov");
+        let out = o.take(false);
+        assert_eq!(out, [("shot (2).mov".to_string(), "/b/shot.mov".to_string()), ("shot.mov".to_string(), "/a/shot.mov".to_string())]);
+    }
+
+    #[test]
+    fn other_footage_of_the_same_name_does_not_replace_the_stored_one() {
+        let s = store();
+        let one = |b: &'static [u8]| vec![("clip.mp4".to_string(), Arc::from(b))];
+        assert_eq!(s.free_folder(&one(b"first")), "");
+        s.put_file("/clip.mp4", Arc::from(&b"first"[..]), true);
+        assert_eq!(s.free_folder(&one(b"first")), "", "the same file again");
+        assert_eq!(s.free_folder(&one(b"other")), "/2");
+        s.put_file("/2/clip.mp4", Arc::from(&b"other"[..]), true);
+        assert_eq!(s.free_folder(&one(b"other")), "/2");
+        assert_eq!(s.free_folder(&one(b"third")), "/3");
+        let mut batch = one(b"other");
+        batch.push(("new.png".to_string(), Arc::from(&b"px"[..])));
+        assert_eq!(s.free_folder(&batch), "/2", "the batch stays in one folder");
+    }
+
+    #[test]
     fn usage_by_kind_and_clearing() {
         let s = store();
         s.put_file("/a.ecproj", Arc::from(&b"proj"[..]), true);
         s.put_file("/clip.mp4", Arc::from(&b"0123456789"[..]), true);
         s.put_file("/still.png", Arc::from(&b"px"[..]), true);
-        s.put_file("/EffectCraft Auto-Save/a auto-save 1.ecproj", Arc::from(&b"auto"[..]), true);
+        s.put_file("/Aha Parallax Auto-Save/a auto-save 1.ecproj", Arc::from(&b"auto"[..]), true);
         s.put_file("/render.gif", Arc::from(&b"out"[..]), false);
         let u = s.usage();
         assert_eq!(u["projects"], serde_json::json!({"count": 1, "bytes": 4}));
@@ -595,10 +699,10 @@ mod tests {
         c.write("session.lock", "{}").unwrap();
         assert!(s.files().is_empty());
         let fs = c.files();
-        fs.write(Path::new("/EffectCraft Auto-Save/P auto-save 1.ecproj"), b"{}").unwrap();
-        fs.write(Path::new("/EffectCraft Auto-Save/P auto-save 2.ecproj"), b"{}").unwrap();
+        fs.write(Path::new("/Aha Parallax Auto-Save/P auto-save 1.ecproj"), b"{}").unwrap();
+        fs.write(Path::new("/Aha Parallax Auto-Save/P auto-save 2.ecproj"), b"{}").unwrap();
         fs.write(Path::new("/other.ecproj"), b"{}").unwrap();
-        let mut names: Vec<String> = fs.list(Path::new("/EffectCraft Auto-Save")).into_iter().map(|e| e.0).collect();
+        let mut names: Vec<String> = fs.list(Path::new("/Aha Parallax Auto-Save")).into_iter().map(|e| e.0).collect();
         names.sort();
         assert_eq!(names, ["P auto-save 1.ecproj", "P auto-save 2.ecproj"]);
         assert!(fs.is_file(Path::new("/other.ecproj")));
@@ -612,8 +716,8 @@ mod tests {
             [
                 "config/prefs.json",
                 "config/session.lock",
-                "files/EffectCraft Auto-Save/P auto-save 1.ecproj",
-                "files/EffectCraft Auto-Save/P auto-save 2.ecproj",
+                "files/Aha Parallax Auto-Save/P auto-save 1.ecproj",
+                "files/Aha Parallax Auto-Save/P auto-save 2.ecproj",
                 "files/other.ecproj"
             ]
         );
@@ -633,7 +737,7 @@ mod tests {
         a.execute("comp.new", json!({"name": "C"})).unwrap();
         // Untitled: the auto-save lands in the store's file table.
         let p = a.autosave_now().unwrap();
-        assert_eq!(Path::new(&p), Path::new("/EffectCraft Auto-Save/Untitled Project auto-save 1.ecproj"));
+        assert_eq!(Path::new(&p), Path::new("/Aha Parallax Auto-Save/Untitled Project auto-save 1.ecproj"));
         assert!(s.file(&path_str(Path::new(&p))).is_some());
         // The tab closes without a clean exit: the next visit offers the auto-save.
         let mut b = Session { config: Some(Arc::new(WebConfig::new(s.clone()))), ..Default::default() };

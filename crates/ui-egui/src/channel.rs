@@ -48,8 +48,8 @@ pub fn app_id() -> &'static str {
 /// The product name this launch shows: the window title, About and the version line.
 pub const fn name_for(identity: LaunchIdentity) -> &'static str {
     match identity {
-        LaunchIdentity::Stable => "EffectCraft",
-        LaunchIdentity::NightlyV1 => "EffectCraft Nightly",
+        LaunchIdentity::Stable => "Aha Parallax",
+        LaunchIdentity::NightlyV1 => "Aha Parallax Nightly",
     }
 }
 
@@ -116,7 +116,7 @@ pub fn channel_label() -> Option<&'static str> {
 pub fn nightly_about_line() -> Option<String> {
     channel_label()?;
     let commit = commit().map(|sha| format!("  •  commit {}", &sha[..sha.len().min(12)])).unwrap_or_default();
-    Some(format!("Nightly channel, managed by ArtCraft Launcher{commit}  •  Report a problem: {}", effectcraft_engine::links::ISSUES))
+    Some(format!("Nightly channel{commit}"))
 }
 
 #[cfg(test)]

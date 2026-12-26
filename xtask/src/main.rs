@@ -305,7 +305,7 @@ fn target_dir() -> std::path::PathBuf {
 fn web(args: &[String]) -> Result<(), String> {
     let dev = args.iter().any(|a| a == "--dev");
     let serve = args.iter().position(|a| a == "--serve").map(|i| args.get(i + 1).and_then(|p| p.parse::<u16>().ok()).unwrap_or(8765));
-    let profile = if dev { "dev" } else { "release" };
+    let profile = if dev { "dev" } else { "web-release" };
     let mut build = Command::new(env!("CARGO"));
     build.args(["build", "--target", "wasm32-unknown-unknown", "-p", "effectcraft-web", "--profile", profile]);
     run(&mut build)?;
@@ -320,7 +320,7 @@ fn web(args: &[String]) -> Result<(), String> {
             v.trim()
         ));
     }
-    let dir = if dev { "debug" } else { "release" };
+    let dir = if dev { "debug" } else { "web-release" };
     let wasm = target_dir().join("wasm32-unknown-unknown").join(dir).join("effectcraft_web.wasm");
     let dist = target_dir().join("web").join("dist");
     let _ = std::fs::remove_dir_all(&dist);
@@ -344,12 +344,6 @@ fn web(args: &[String]) -> Result<(), String> {
             std::fs::copy(e.path(), dist.join(&name)).map_err(|e| format!("{name}: {e}"))?;
         }
     }
-    // PWA icons: the app icon (assets/app-icon, attributed there).
-    for n in [256, 512] {
-        let src = format!("assets/app-icon/hicolor/{n}x{n}/apps/ai.storyteller.effectcraft.png");
-        std::fs::copy(&src, dist.join(format!("icon-{n}.png"))).map_err(|e| format!("{src}: {e}"))?;
-    }
-    service_worker(&dist)?;
     let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     let total: u64 = dist_files(&dist).iter().map(|f| size(&dist.join(f))).sum();
     println!("web: {} ({:.1} MB wasm, {:.1} MB total)", dist.display(), size(&bg) as f64 / 1e6, total as f64 / 1e6);
@@ -376,23 +370,6 @@ fn dist_files(dist: &std::path::Path) -> Vec<String> {
     walk(dist, "", &mut v);
     v.sort();
     v
-}
-
-/// Fill the service worker's precache list and version (a hash of the build's files).
-fn service_worker(dist: &std::path::Path) -> Result<(), String> {
-    let sw = dist.join("sw.js");
-    let text = std::fs::read_to_string(&sw).map_err(|e| format!("sw.js: {e}"))?;
-    let files: Vec<String> = dist_files(dist).into_iter().filter(|f| f != "sw.js").collect();
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for f in &files {
-        for b in f.bytes().chain(std::fs::read(dist.join(f)).map_err(|e| format!("{f}: {e}"))?) {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    let list: Vec<String> = std::iter::once("./".to_string()).chain(files.iter().map(|f| format!("./{f}"))).map(|f| format!("{f:?}")).collect();
-    let text = text.replace("__EC_VERSION__", &format!("{h:016x}")).replace("__EC_FILES__", &format!("[{}]", list.join(", ")));
-    std::fs::write(&sw, text).map_err(|e| format!("sw.js: {e}"))
 }
 
 /// A tiny static file server for the web build (localhost only). Sends the cross-origin

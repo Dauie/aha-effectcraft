@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><title>Aha Parallax</title><defs>
+<linearGradient id="ribbon" x1="40" y1="40" x2="226" y2="226" gradientUnits="userSpaceOnUse">
+<stop stop-color="#2563EB"/><stop offset=".34" stop-color="#5744FF"/>
+<stop offset=".53" stop-color="#8B5CF6"/><stop offset=".73" stop-color="#FF6B8B"/>
+<stop offset="1" stop-color="#FFC557"/></linearGradient>
+<radialGradient id="light" cx="52" cy="60" r="110" gradientUnits="userSpaceOnUse">
+<stop stop-color="#29C7FF" stop-opacity=".9"/><stop offset="1" stop-color="#29C7FF" stop-opacity="0"/></radialGradient>
+<linearGradient id="fold" x1="20" y1="150" x2="120" y2="240" gradientUnits="userSpaceOnUse">
+<stop stop-color="#2563EB"/><stop offset=".47" stop-color="#374DFF"/><stop offset="1" stop-color="#9B55FF"/></linearGradient>
+</defs>
+<path d="M63 198C170 198 79 59 193 59" fill="none" stroke="url(#ribbon)" stroke-width="35" stroke-linecap="round"/>
+<circle cx="52" cy="198" r="33" fill="url(#fold)"/>
+<circle cx="198" cy="59" r="38" fill="url(#ribbon)"/>
+<path d="M53 143V56H141" fill="none" stroke="url(#ribbon)" stroke-width="19" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="53" cy="56" r="21" fill="url(#ribbon)"/>
+<path d="M198 120V198H105" stroke="url(#ribbon)" stroke-width="19" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+<circle cx="198" cy="198" r="21" fill="url(#ribbon)"/>
+</svg>

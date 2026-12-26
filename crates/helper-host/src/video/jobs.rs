@@ -221,7 +221,7 @@ impl Jobs {
                 return Verdict::Cancelled { job };
             }
             return if self.open.contains_key(&job) {
-                Verdict::Break(format!("job {job} was cancelled, but EffectCraft did not cancel it"))
+                Verdict::Break(format!("job {job} was cancelled, but Aha Parallax did not cancel it"))
             } else {
                 Verdict::Dropped
             };

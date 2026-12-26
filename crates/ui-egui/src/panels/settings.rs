@@ -108,7 +108,7 @@ fn page_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, page: &Page, cur: &Value
                 let v = get(key);
                 let id = format!("settings.{key}");
                 let tip = (!live)
-                    .then(|| tr("Stored, but not used by EffectCraft yet"))
+                    .then(|| tr("Stored, but not used by Aha Parallax yet"))
                     .or_else(|| (key == "disk.networkFootageLocations").then(|| tr(LOCATIONS_HINT)));
                 let mut resp: Option<egui::Response> = None;
                 // What the control is set to, for assistive technology.
@@ -318,8 +318,8 @@ fn memory_use_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens) {
 pub(crate) fn memory_use_line(budget: u64, installed: Option<u64>) -> String {
     let gb = |b: u64| format!("{:.1} GB", b as f64 / (1u64 << 30) as f64);
     match installed {
-        Some(i) => tr_args("EffectCraft may use: {} of {}", &[&gb(budget), &gb(i)]),
-        None => tr_args("EffectCraft may use: {} (installed RAM unknown)", &[&gb(budget)]),
+        Some(i) => tr_args("Aha Parallax may use: {} of {}", &[&gb(budget), &gb(i)]),
+        None => tr_args("Aha Parallax may use: {} (installed RAM unknown)", &[&gb(budget)]),
     }
 }
 
@@ -357,9 +357,9 @@ pub(crate) fn disk_cache_limit_lines(max: u64, limit: u64, reserve: Option<u64>,
     let mut lines = vec![tr_args("Disk cache limit in effect: {} MB", &[&(limit.min(max) >> 20)])];
     if limit < max {
         lines.push(match reserve {
-            Some(r) => tr_args("Limited by free disk space: EffectCraft keeps {} GB of this disk free.", &[&format!("{:.1}", r as f64 / GB)]),
+            Some(r) => tr_args("Limited by free disk space: Aha Parallax keeps {} GB of this disk free.", &[&format!("{:.1}", r as f64 / GB)]),
             None => tr_args(
-                "Limited by free disk space: EffectCraft keeps 5% of the disk free (at least {} GB, at most {} GB).",
+                "Limited by free disk space: Aha Parallax keeps 5% of the disk free (at least {} GB, at most {} GB).",
                 &[&(MIN_DISK_RESERVE >> 30), &(MAX_DISK_RESERVE >> 30)],
             ),
         });
@@ -381,7 +381,7 @@ fn theme_preview(ui: &mut egui::Ui, kind: ThemeKind, width: f32) {
     painter.rect_filled(rect, 3.0, p.app_bg);
     let bar = Rect::from_min_size(rect.min, vec2(rect.width(), 13.0));
     painter.rect_filled(bar, 0.0, p.header_bg);
-    // The brand mark, the tools (the Selection tool is active) and the Discord pill.
+    // The brand mark, the tools (the Selection tool is active) and the workspace controls.
     painter.rect_filled(Rect::from_min_size(bar.min + vec2(4.0, 3.0), vec2(7.0, 7.0)), 2.0, p.accent);
     for i in 0..7 {
         let c = if i == 0 { p.accent } else { p.icon };
@@ -785,10 +785,10 @@ fn library_card_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, p: &
                 ui.label(RichText::new(v).color(t.text_dim));
             }
             let state = match (&installed, restart, update) {
-                (_, true, _) => tr("Restart EffectCraft to finish").to_string(),
+                (_, true, _) => tr("Restart Aha Parallax to finish").to_string(),
                 (Some(v), _, true) => tr_args("Installed {}: update available", &[v]),
                 (Some(v), _, _) => tr_args("Installed {}", &[v]),
-                (None, _, _) if newer_app && p["latest"].is_null() => tr("Needs a newer EffectCraft").to_string(),
+                (None, _, _) if newer_app && p["latest"].is_null() => tr("Needs a newer Aha Parallax").to_string(),
                 _ => String::new(),
             };
             ui.label(RichText::new(state).color(if installed.is_some() { t.accent } else { t.text_dim }));
@@ -1320,7 +1320,7 @@ pub fn recovery(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     };
     let mut choice: Option<&str> = None;
     super::dialogs::modal(ctx, "Recover Project", vec2(560.0, 230.0), t, |ui| {
-        ui.label(tr("EffectCraft didn't quit normally last time."));
+        ui.label(tr("Aha Parallax didn't quit normally last time."));
         ui.add_space(6.0);
         if let Some(p) = &r.project {
             ui.label(tr_args("Project: {}", &[&p]));
@@ -1420,8 +1420,8 @@ mod tests {
     /// (#3298: one budget instead of three cache sizes), machine-readable for agents.
     #[test]
     fn the_memory_page_shows_what_the_caches_may_use() {
-        assert_eq!(memory_use_line((464u64 << 30) / 10, Some(64 << 30)), "EffectCraft may use: 46.4 GB of 64.0 GB");
-        assert_eq!(memory_use_line(5 << 30, None), "EffectCraft may use: 5.0 GB (installed RAM unknown)");
+        assert_eq!(memory_use_line((464u64 << 30) / 10, Some(64 << 30)), "Aha Parallax may use: 46.4 GB of 64.0 GB");
+        assert_eq!(memory_use_line(5 << 30, None), "Aha Parallax may use: 5.0 GB (installed RAM unknown)");
         let mut app = EffectcraftApp::new(effectcraft_engine::Session::default());
         app.session.sys_memory = Some(effectcraft_engine::sysinfo::SysMemory { total: 64 << 30, available: 60 << 30 });
         let page = pages().into_iter().find(|p| p.id == "memory").unwrap();
@@ -1477,19 +1477,19 @@ mod tests {
         assert_eq!(shown(&mut app).unwrap(), "limitMb=0 maxMb=20480 reserveMb=10240 spaceLimited=true writes=false");
         assert_eq!(
             text(),
-            "Disk cache limit in effect: 0 MB Limited by free disk space: EffectCraft keeps 10.0 GB of this disk free. No room left: nothing is written to the disk cache until disk space is freed."
+            "Disk cache limit in effect: 0 MB Limited by free disk space: Aha Parallax keeps 10.0 GB of this disk free. No room left: nothing is written to the disk cache until disk space is freed."
         );
         // 12 GB free: 2 GB for the cache.
         dc.set_disk_space(Some((4096 * GB, 12 * GB)));
         assert_eq!(shown(&mut app).unwrap(), "limitMb=2048 maxMb=20480 reserveMb=10240 spaceLimited=true writes=true");
-        assert_eq!(text(), "Disk cache limit in effect: 2048 MB Limited by free disk space: EffectCraft keeps 10.0 GB of this disk free.");
+        assert_eq!(text(), "Disk cache limit in effect: 2048 MB Limited by free disk space: Aha Parallax keeps 10.0 GB of this disk free.");
         // A 100 GB disk keeps 5 GB.
         dc.set_disk_space(Some((100 * GB, 6 * GB)));
         assert_eq!(shown(&mut app).unwrap(), "limitMb=1024 maxMb=20480 reserveMb=5120 spaceLimited=true writes=true");
         // Without the disk's size, the rule from the constants.
         assert_eq!(
             disk_cache_limit_lines(20 * GB, GB, None, true)[1],
-            "Limited by free disk space: EffectCraft keeps 5% of the disk free (at least 2 GB, at most 10 GB)."
+            "Limited by free disk space: Aha Parallax keeps 5% of the disk free (at least 2 GB, at most 10 GB)."
         );
         // No disk cache: no line.
         app.session.disk_cache = None;

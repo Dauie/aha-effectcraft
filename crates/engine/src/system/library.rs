@@ -340,7 +340,7 @@ pub fn parse_catalog(bytes: &[u8]) -> std::result::Result<(Catalog, Vec<String>)
     }
     let raw: Catalog = serde_json::from_slice(bytes).map_err(|e| format!("the catalog isn't valid: {e}"))?;
     if raw.schema != CATALOG_SCHEMA {
-        return Err(format!("the catalog uses format {} and this EffectCraft reads format {CATALOG_SCHEMA}: update EffectCraft", raw.schema));
+        return Err(format!("the catalog uses format {} and this Aha Parallax reads format {CATALOG_SCHEMA}: update Aha Parallax", raw.schema));
     }
     let mut warnings = vec![];
     let mut seen = BTreeSet::new();
@@ -656,7 +656,7 @@ fn install_job(
         }
     });
     Ok(if restart {
-        format!("{} {} installed: restart EffectCraft to use it", pkg.name, rel.version)
+        format!("{} {} installed: restart Aha Parallax to use it", pkg.name, rel.version)
     } else {
         format!("{} {} installed", pkg.name, rel.version)
     })
@@ -885,14 +885,14 @@ fn pick(s: &Session, c: &str, p: &Value) -> Result<(String, Package, Release)> {
     let rel = match str_p(p, "version") {
         Some(v) => pkg.versions.iter().find(|r| r.version == v).cloned().ok_or_else(|| bad(c, format!("{} has no version {v}", pkg.name)))?,
         None => {
-            latest_compatible(&pkg).cloned().ok_or_else(|| bad(c, format!("{} has no release for this EffectCraft (plug-in API or app version)", pkg.name)))?
+            latest_compatible(&pkg).cloned().ok_or_else(|| bad(c, format!("{} has no release for this Aha Parallax (plug-in API or app version)", pkg.name)))?
         }
     };
     if !runs_here(&rel) {
         return Err(bad(
             c,
             format!(
-                "{} {} needs WebAssembly ABI {} and EffectCraft {} or later; this is EffectCraft {} with WebAssembly ABI {} to {}",
+                "{} {} needs WebAssembly ABI {} and Aha Parallax {} or later; this is Aha Parallax {} with WebAssembly ABI {} to {}",
                 pkg.name,
                 rel.version,
                 rel.api,
@@ -1085,7 +1085,7 @@ fn uninstall(s: &mut Session, p: &Value) -> Result<Value> {
             st.restart.insert(id.to_string());
         }
     });
-    s.toast(if restart { format!("Removed {id}: its effects stay until you restart EffectCraft") } else { format!("Removed {id}") });
+    s.toast(if restart { format!("Removed {id}: its effects stay until you restart Aha Parallax") } else { format!("Removed {id}") });
     Ok(json!({"removed": true, "restartNeeded": restart}))
 }
 
@@ -1354,7 +1354,7 @@ mod tests {
         assert_eq!(c.packages[0].versions.len(), 1);
         assert_eq!(c.packages[0].versions[0].sha256, good, "checksums are kept in lower case");
         assert_eq!(warnings.len(), 5, "{warnings:?}");
-        assert!(parse_catalog(br#"{"schema": 2, "packages": []}"#).unwrap_err().contains("update EffectCraft"));
+        assert!(parse_catalog(br#"{"schema": 2, "packages": []}"#).unwrap_err().contains("update Aha Parallax"));
         assert!(parse_catalog(b"not json").is_err());
         assert!(parse_catalog(&vec![b' '; (MAX_CATALOG + 1) as usize]).unwrap_err().contains("larger"));
     }

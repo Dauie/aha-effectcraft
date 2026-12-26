@@ -318,7 +318,7 @@ pub(crate) fn import_mapped(p: &EffectParam<'_, '_>, m: &ParamMap, cx: &LayerCtx
         Conv::Popup { .. } => match popup_mapping(&items, &prop.ui) {
             Some(map) => Some(map),
             None => {
-                col.lose_with(LossCategory::Effects, || format!("{here}: parameter {label}: the popup items do not match EffectCraft's, not imported"));
+                col.lose_with(LossCategory::Effects, || format!("{here}: parameter {label}: the popup items do not match Aha Parallax's, not imported"));
                 return;
             }
         },
@@ -405,7 +405,7 @@ fn report_beyond_limit<'v>(limit: Option<(f64, f64)>, values: impl Iterator<Item
     let beyond: Vec<f64> = values.filter_map(|v| if let Value::Scalar(x) = v { Some(*x) } else { None }).filter(|x| *x < lo || *x > hi).collect();
     if let Some(x) = beyond.first() {
         col.lose_with(LossCategory::Effects, || {
-            format!("{here}: parameter {label} is {x}, EffectCraft's effect uses {lo} to {hi} (rendered as the nearest of them)")
+            format!("{here}: parameter {label} is {x}, Aha Parallax's effect uses {lo} to {hi} (rendered as the nearest of them)")
         });
     }
 }
@@ -609,7 +609,7 @@ fn import_extra(fx: &AepEffect<'_, '_>, extra: Extra, p: &EffectParam<'_, '_>, h
                 }
                 col.lose_with(
                     LossCategory::Effects,
-                    || format!("{here}: no ID channel is chosen (Channel Info), so After Effects leaves the layer unchanged; EffectCraft draws the footage's object ID channel"),
+                    || format!("{here}: no ID channel is chosen (Channel Info), so After Effects leaves the layer unchanged; Aha Parallax draws the footage's object ID channel"),
                 );
             }
             // A chosen channel, by name. EffectCraft's IDentifier has no channel of its own: it
@@ -623,7 +623,7 @@ fn import_extra(fx: &AepEffect<'_, '_>, extra: Extra, p: &EffectParam<'_, '_>, h
                 }
                 None => col.lose_with(
                     LossCategory::Effects,
-                    || format!("{here}: the ID channel '{name}' (Channel Info) is not imported; EffectCraft reads the footage's object ID channel (ObjectID, object_id, objectId, id)"),
+                    || format!("{here}: the ID channel '{name}' (Channel Info) is not imported; Aha Parallax reads the footage's object ID channel (ObjectID, object_id, objectId, id)"),
                 ),
             },
             None => col.lose_with(LossCategory::Effects, || format!("{here}: the Channel Info data is not in the sampled layout, the object ID channel used")),
@@ -836,7 +836,7 @@ fn import_mesh(m: &MeshData, here: &str, size: (u32, u32), group: &mut PropGroup
     }
     if handles_moved {
         col.lose_with(LossCategory::Effects, || {
-            format!("{here}: Distortion Mesh Bezier handles moved on their own are not drawn (EffectCraft's mesh is bilinear; they are kept for the export)")
+            format!("{here}: Distortion Mesh Bezier handles moved on their own are not drawn (Aha Parallax's mesh is bilinear; they are kept for the export)")
         });
     }
     if let Some(p) = group.prop_mut("rows") {
