@@ -8,7 +8,7 @@
 //!
 //! Use: keep one [`Keystrokes`] in the app and call [`Keystrokes::hand_over`] first in
 //! `raw_input_hook`. Written for the egui 0.37 forks of the suite; it needs nothing but egui.
-use egui::{Event, Id, ImeEvent, Key, ViewportId};
+use egui::{Event, Id, ImeEvent, Key, RawInput, ViewportId};
 use std::collections::VecDeque;
 
 /// Completed frames without a key that later keys wait for a text field to take the keyboard: a
@@ -40,6 +40,9 @@ impl Place {
 #[derive(Default)]
 pub struct Keystrokes {
     waiting: VecDeque<Event>,
+    /// For each of them, the character its key types on the Latin layout
+    /// ([`RawInput::latin_layout_chars`]): shortcuts read it in the frame of the key.
+    latin: VecDeque<Option<char>>,
     /// What was handed over last, and after how many passes. While no further pass has run (a
     /// hidden window), that input is still untaken and nothing may be added to it.
     handed: Option<(u64, Vec<Event>)>,
@@ -53,6 +56,8 @@ pub struct Keystrokes {
     settling: bool,
     /// The waiting keys arrived together with the last one handed over.
     burst: bool,
+    /// The last key handed over, while it is held down.
+    held: Option<Key>,
 }
 
 /// Whether a keystroke may give the keyboard to another text field.
@@ -80,6 +85,15 @@ enum Step<'a> {
 }
 
 impl Step<'_> {
+    /// Whether it is for a text field that is about to open, even if it comes a frame later.
+    fn is_for_a_field(self) -> bool {
+        match self {
+            Self::Letter(_) | Self::Clipboard | Self::Act(Key::Enter | Key::Tab | Key::Backspace | Key::Delete) => true,
+            Self::Chord(_) => self.opening() == Opening::No,
+            Self::Act(_) | Self::Click => false,
+        }
+    }
+
     fn opening(self) -> Opening {
         match self {
             // On a canvas the space bar may open a search.
@@ -142,8 +156,6 @@ fn together(events: &[Event], last: usize, next: usize, place: Place) -> bool {
         }
         (Step::Act(a), Step::Act(b)) => a == b && held && !(place == Place::Entry && moves(a)),
         (Step::Chord(a), Step::Chord(b)) => a == b && held,
-        // A key right before the text of an input method was pressed in the input method.
-        (Step::Act(_), Step::Letter(_)) => between.is_empty() && matches!(events[next], Event::Ime(ImeEvent::Commit(_))),
         // Ctrl+C arrives as a key and as a copy, Shift+Delete as a key and as a cut.
         (Step::Chord(_) | Step::Act(Key::Delete | Key::Insert), Step::Clipboard) | (Step::Click, Step::Click) => true,
         _ => false,
@@ -192,10 +204,19 @@ fn first_frame(events: &[Event], place: Place) -> (usize, Option<usize>) {
     (events.len(), last)
 }
 
+/// Whether the step at `at` is `held`, a key that is still down, once more.
+fn repeats(events: &[Event], at: usize, held: Option<Key>) -> bool {
+    let Some(held) = held else { return false };
+    let is_held = |event: Option<&Event>| matches!(event, Some(Event::Key { key, pressed: true, .. }) if *key == held);
+    let released = events[..at].iter().any(|e| matches!(e, Event::Key { key, pressed: false, .. } if *key == held));
+    let is_letter = matches!(step(&events[at]), Some(Step::Letter(_)));
+    !released && (is_held(events.get(at)) || (is_letter && (is_held(events.get(at + 1)) || is_held(at.checked_sub(1).and_then(|i| events.get(i))))))
+}
+
 impl Keystrokes {
     /// Leaves in `raw` what the coming frame may take and keeps the rest for the next ones.
     /// `place` is what takes the keys now, usually [`Place::of`].
-    pub fn hand_over(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, place: Place) {
+    pub fn hand_over(&mut self, ctx: &egui::Context, raw: &mut RawInput, place: Place) {
         // Another window's input is not in this order.
         if raw.viewport_id != ViewportId::ROOT {
             return;
@@ -203,7 +224,7 @@ impl Keystrokes {
         let focused = ctx.memory(|m| m.focused());
         let new_field = place != Place::Keys && focused.is_some() && focused != self.focused;
         self.focused = focused;
-        if self.split(&mut raw.events, place, new_field, ctx.cumulative_pass_nr()) {
+        if self.split(raw, place, new_field, ctx.cumulative_pass_nr()) {
             ctx.request_repaint();
         }
     }
@@ -211,17 +232,17 @@ impl Keystrokes {
     /// [`Self::hand_over`] after `pass` completed passes. `new_field`: a field got the keyboard in the
     /// last pass. egui lets it keep Tab, Escape and the arrows only once it was drawn with the
     /// keyboard; before that they would move the focus to another widget. Returns whether a frame is needed for more.
-    fn split(&mut self, events: &mut Vec<Event>, place: Place, new_field: bool, pass: u64) -> bool {
+    fn split(&mut self, raw: &mut RawInput, place: Place, new_field: bool, pass: u64) -> bool {
         if let Some((at, handed)) = &self.handed
             && *at == pass
         {
             // The window is hidden and has not taken the last input. The host gives it
             // back in front of the new events; one that keeps it is right here too.
-            let given_back = if events.starts_with(handed) { handed.len() } else { 0 };
-            self.waiting.extend(events.drain(given_back..));
+            let given_back = if raw.events.starts_with(handed) { handed.len() } else { 0 };
+            self.take(raw, given_back);
             return false;
         }
-        self.waiting.extend(events.drain(..));
+        self.take(raw, 0);
         let waiting = self.waiting.make_contiguous();
         let (mut count, mut last) = first_frame(waiting, place);
         let opening = match self.opening {
@@ -229,22 +250,76 @@ impl Keystrokes {
             Opening::UnlessField => place == Place::Keys,
             Opening::Always => true,
         };
-        let first = waiting.iter().position(|e| step(e).is_some());
-        self.settling = new_field && !self.settling && matches!(first.and_then(|at| step(&waiting[at])), Some(Step::Act(_)));
-        if let Some(first) = first
-            && (self.settling
-                || (opening && self.idle < FRAMES_TO_OPEN && (self.burst || matches!(step(&waiting[first]), Some(Step::Letter(_))))))
+        let was_settling = std::mem::take(&mut self.settling);
+        if let Some(first) = waiting.iter().position(|e| step(e).is_some())
+            && let Some(next) = step(&waiting[first])
+            && !repeats(waiting, first, self.held)
         {
-            (count, last) = (begin(waiting, 0, first), None);
+            self.settling = new_field && !was_settling && matches!(next, Step::Act(_));
+            if self.settling || (opening && self.idle < FRAMES_TO_OPEN && (self.burst || next.is_for_a_field())) {
+                (count, last) = (begin(waiting, 0, first), None);
+            }
         }
         match last.and_then(|at| step(&waiting[at])) {
             Some(step) => (self.opening, self.idle) = (step.opening(), 0),
             None => self.idle = self.idle.saturating_add(1),
         }
-        events.extend(self.waiting.drain(..count));
+        for (event, latin) in self.waiting.drain(..count).zip(self.latin.drain(..count)) {
+            if let Event::Key { key, physical_key, pressed, .. } = &event {
+                if *pressed {
+                    self.held = Some(*key);
+                } else if self.held == Some(*key) {
+                    self.held = None;
+                }
+                raw.latin_layout_chars.extend(physical_key.zip(latin).filter(|_| *pressed));
+            }
+            raw.events.push(event);
+        }
         self.burst = !self.waiting.is_empty();
-        self.handed = (!events.is_empty()).then(|| (pass, events.clone()));
+        self.handed = (!raw.events.is_empty()).then(|| (pass, raw.events.clone()));
         self.burst
+    }
+
+    /// Moves the events of `raw` from `start` on to the waiting ones, each with its Latin character.
+    fn take(&mut self, raw: &mut RawInput, start: usize) {
+        let characters = &raw.latin_layout_chars;
+        // The newest one: those of the input given back come first.
+        let latin = |event: &Event| match event {
+            Event::Key { physical_key: Some(physical), pressed: true, .. } => characters.iter().rfind(|(key, _)| key == physical).map(|(_, c)| *c),
+            _ => None,
+        };
+        for event in raw.events.drain(start..) {
+            let missing = self.missing_releases(&event);
+            self.latin.push_back(latin(&event));
+            self.waiting.push_back(event);
+            for release in missing {
+                self.latin.push_back(None);
+                self.waiting.push_back(release);
+            }
+        }
+        if start == 0 {
+            raw.latin_layout_chars.clear();
+        }
+    }
+
+    /// When `event` lets Cmd or Ctrl go: the releases of the keys pressed with it that still wait.
+    /// Browsers on a Mac send none for them, and eframe adds one only for a key egui has seen.
+    fn missing_releases(&self, event: &Event) -> Vec<Event> {
+        let Event::ModifiersChanged(now) = event else { return Vec::new() };
+        if now.ctrl || now.command || now.mac_cmd {
+            return Vec::new();
+        }
+        let mut down: Vec<(Key, Option<Key>)> = Vec::new();
+        for event in &self.waiting {
+            if let Event::Key { key, physical_key, pressed, modifiers: m, .. } = event {
+                down.retain(|(k, _)| k != key);
+                if *pressed && (m.ctrl || m.command || m.mac_cmd) {
+                    down.push((*key, *physical_key));
+                }
+            }
+        }
+        let release = |(key, physical_key)| Event::Key { key, physical_key, pressed: false, repeat: false, modifiers: *now };
+        down.into_iter().map(release).collect()
     }
 }
 
