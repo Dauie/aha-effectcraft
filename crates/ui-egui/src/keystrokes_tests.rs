@@ -95,6 +95,32 @@ fn the_space_bar_may_open_a_search_but_not_in_a_field() {
     assert_eq!(steps(Place::Keys), 3, "the space, `ab` with the next one, `c`");
 }
 
+/// A checkbox cell takes the key and leaves the text only because it sees both at once.
+#[test]
+fn the_space_bar_and_its_text_share_a_frame() {
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        let (down, up) = (key(Key::Space, true, modifiers), key(Key::Space, false, modifiers));
+        for space in [[text(" "), down.clone()], [down.clone(), text(" ")]] {
+            let text_first = matches!(space[0], Event::Text(_));
+            let space = [vec![Event::ModifiersChanged(modifiers)], space.to_vec(), vec![up.clone(), Event::ModifiersChanged(Modifiers::NONE)]].concat();
+            // Between letters, after Enter, and pressed twice.
+            let around = |keys: &str| typed(keys, text_first).concat();
+            let all = [around("a"), space.clone(), around("b\n"), space.clone(), space].concat();
+            for place in [Place::Cells, Place::Keys, Place::Entry, Place::Field] {
+                let count = |f: &[Event]| {
+                    let keys = f.iter().filter(|e| matches!(e, Event::Key { key: Key::Space, pressed: true, .. })).count();
+                    (keys, f.iter().filter(|e| **e == text(" ")).count())
+                };
+                for frame in frames(&all, place) {
+                    let (keys, texts) = count(&frame);
+                    assert_eq!(keys, texts, "{place:?}, {modifiers:?}, text first: {text_first}, {frame:?}");
+                    assert!(place != Place::Cells || keys < 2, "each press alone on a grid");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_held_key_does_not_run_on() {
     for k in [Key::Backspace, Key::ArrowDown, Key::Tab] {
@@ -102,7 +128,7 @@ fn a_held_key_does_not_run_on() {
     }
     let arrows = vec![key(Key::ArrowDown, true, Modifiers::NONE); 3];
     assert_eq!(frames(&arrows, Place::Entry).len(), 3, "the first one closes the cell");
-    let held = [text("x"), key(Key::X, true, Modifiers::NONE)].repeat(9);
+    let held = vec![[text("x"), key(Key::X, true, Modifiers::NONE)]; 9].concat();
     assert_eq!(frames(&held, Place::Cells).len(), 1);
     assert_eq!(frames(&typed("xx", true).concat(), Place::Cells).len(), 2, "pressed twice");
     assert_eq!(frames(&typed("<<", true).concat(), Place::Field).len(), 2, "pressed twice");
@@ -166,7 +192,7 @@ enum Kind {
     Plain,
     /// The key is taken out of the frame before the field is drawn.
     TakenBefore,
-    /// The key is taken out of the frame after the field was drawn.
+    /// Tab is taken out of the frame after the field was drawn; Enter ends the field, as egui does it.
     TakenAfter,
 }
 
@@ -219,7 +245,8 @@ impl Form {
             if self.kind == Kind::TakenAfter && !taken {
                 take(ui);
             }
-            if self.kind == Kind::Plain && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            // egui ends the field at Enter itself.
+            if self.kind != Kind::TakenBefore && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 self.open = (i < 2).then_some((i + 1, self.opens_after));
             }
         }
