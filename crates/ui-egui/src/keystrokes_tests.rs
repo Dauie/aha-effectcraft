@@ -112,6 +112,8 @@ fn a_held_key_does_not_run_on() {
 fn a_shortcut_keeps_its_modifiers_and_its_clipboard() {
     let copy = [key(Key::C, true, Modifiers::CTRL), Event::Copy, Event::ModifiersChanged(Modifiers::NONE)];
     assert_eq!(frames(&copy, Place::Field), [copy[..2].to_vec(), copy[2..].to_vec()]);
+    let cut = [key(Key::Delete, true, Modifiers::SHIFT), Event::Cut];
+    assert_eq!(frames(&cut, Place::Keys).len(), 1);
     let paste = [text("a"), Event::Paste("b".into()), key(Key::Enter, true, Modifiers::NONE), Event::Paste("c".into())];
     assert_eq!(frames(&paste, Place::Field).len(), 4);
 }
@@ -376,7 +378,8 @@ fn what_follows_ctrl_f_goes_into_the_search() {
 #[test]
 fn an_editing_shortcut_delays_nothing() {
     let mut keys = Keystrokes::default();
-    for (pass, event) in [key(Key::A, true, Modifiers::CTRL), text("x"), key(Key::Backspace, true, Modifiers::NONE), text("y")].into_iter().enumerate() {
+    let events = [key(Key::A, true, Modifiers::CTRL), text("x"), key(Key::Backspace, true, Modifiers::NONE), text("y")];
+    for (pass, event) in events.into_iter().enumerate() {
         let mut raw = vec![event.clone()];
         assert!(!keys.split(&mut raw, Place::Field, false, pass as u64));
         assert_eq!(raw, [event]);

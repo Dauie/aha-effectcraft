@@ -144,8 +144,8 @@ fn together(events: &[Event], last: usize, next: usize, place: Place) -> bool {
         (Step::Chord(a), Step::Chord(b)) => a == b && held,
         // A key right before the text of an input method was pressed in the input method.
         (Step::Act(_), Step::Letter(_)) => between.is_empty() && matches!(events[next], Event::Ime(ImeEvent::Commit(_))),
-        // Ctrl+C arrives as a key and as a copy.
-        (Step::Chord(_), Step::Clipboard) | (Step::Click, Step::Click) => true,
+        // Ctrl+C arrives as a key and as a copy, Shift+Delete as a key and as a cut.
+        (Step::Chord(_) | Step::Act(Key::Delete | Key::Insert), Step::Clipboard) | (Step::Click, Step::Click) => true,
         _ => false,
     }
 }
