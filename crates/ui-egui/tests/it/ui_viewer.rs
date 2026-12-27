@@ -1010,7 +1010,8 @@ fn fill_options_paint_the_next_shape() {
     let fill = h.state().session.state.shape_tool.fill.clone();
     assert_eq!((fill.kind, fill.blend, fill.opacity), (PaintKind::Radial, effectcraft_engine::color::BlendMode::Multiply, 40.0));
     h.input_mut().events.push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
-    h.run_steps(3);
+    // Let the text handoff release Escape and the next frame refresh the automation tree.
+    h.run_steps(4);
     assert!(h.state().auto.find("header.fillOptions.radial").is_none(), "closed");
     let (a, b) = (screen(&h, [100.0, 100.0]), screen(&h, [220.0, 160.0]));
     drag(&mut h, a, b);

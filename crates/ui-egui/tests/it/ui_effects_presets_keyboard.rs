@@ -84,11 +84,11 @@ fn native_tab_end_and_return_apply_the_last_filtered_effect_without_idle_frames(
     assert_eq!(focused(&h).map(|f| f.0), Some(Role::TreeItem));
     h.key_press(Key::End);
     h.step();
-    assert_eq!(focused(&h).map(|f| f.1).as_deref(), Some("Gaussian Blur"));
+    assert_eq!(focused(&h).map(|f| f.1).as_deref(), Some("Gaussian Blur (Legacy)"));
     assert!(h.state().session.state.last_effect.is_none(), "navigation alone does not apply an effect");
     h.key_press(Key::Enter);
     h.step();
-    assert_eq!(h.state().session.state.last_effect.as_deref(), Some("ec.blur.gaussian"), "Return applied the row in its own frame");
+    assert_eq!(h.state().session.state.last_effect.as_deref(), Some("ec.obsolete.gaussianlegacy"), "Return applied the row in its own frame");
 }
 
 #[test]
