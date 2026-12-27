@@ -54,8 +54,8 @@ pub fn save_quietly(path: &str) {
 /// A rendered file (from the page's exporter or a worker): kept in the table unpersisted and
 /// downloaded at the next [`flush_downloads`].
 pub fn add_output(path: &str, data: Arc<[u8]>) {
-    STORE.put_file(path, data, false);
-    OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(path);
+    STORE.put_file(path, data.clone(), false);
+    OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(path, data);
 }
 
 /// The table path for a picked/dropped file name.
@@ -207,8 +207,7 @@ pub fn outputs_waiting() -> bool {
 
 /// Download the render outputs written since the last call, once no render is running.
 pub fn flush_downloads(rendering: bool) {
-    let ready = OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(rendering);
-    let out: Vec<(String, Arc<[u8]>)> = ready.into_iter().filter_map(|(name, path)| get(&path).map(|d| (name, d))).collect();
+    let out = OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(rendering);
     let r = match out.len() {
         0 => return,
         1 => download(&out[0].0, &out[0].1),

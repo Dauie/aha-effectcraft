@@ -174,34 +174,33 @@ pub fn typed_save_name(default: &str, typed: Option<String>) -> Option<String> {
 /// pictures went out on their own and the `.zip` lacked them.
 #[derive(Debug, Default)]
 pub struct Outputs {
-    paths: Vec<String>,
+    // Keep the rendered bytes themselves: the file table at this path can change before download.
+    files: BTreeMap<String, Arc<[u8]>>,
 }
 
 impl Outputs {
     pub const fn new() -> Self {
-        Self { paths: Vec::new() }
+        Self { files: BTreeMap::new() }
     }
 
-    pub fn add(&mut self, path: &str) {
-        self.paths.push(path.to_string());
+    pub fn add(&mut self, path: &str, bytes: Arc<[u8]>) {
+        self.files.insert(path.to_string(), bytes);
     }
 
     pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        self.files.is_empty()
     }
 
-    /// The outputs to download now, as (file name, path) in name order; none while `rendering`.
-    /// A path written twice is one output; two outputs of the same name both stay (`a.png`, `a (2).png`).
-    pub fn take(&mut self, rendering: bool) -> Vec<(String, String)> {
+    /// The outputs to download now, as (file name, bytes) in name order; none while `rendering`.
+    /// The last render to a path wins; distinct paths of the same name both stay (`a.png`, `a (2).png`).
+    pub fn take(&mut self, rendering: bool) -> Vec<(String, Arc<[u8]>)> {
         if rendering {
             return Vec::new();
         }
-        let mut paths = std::mem::take(&mut self.paths);
-        paths.sort();
-        paths.dedup();
-        let mut out: Vec<(String, String)> = Vec::with_capacity(paths.len());
+        let files = std::mem::take(&mut self.files);
+        let mut out = Vec::with_capacity(files.len());
         let mut used = std::collections::BTreeSet::new();
-        for path in paths {
+        for (path, bytes) in files {
             let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("aha-parallax-output");
             let (stem, ext) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
             let mut free = name.to_string();
@@ -210,9 +209,9 @@ impl Outputs {
                 free = format!("{stem} ({n}){ext}");
                 n += 1;
             }
-            out.push((free, path));
+            out.push((free, bytes));
         }
-        out.sort();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 }
@@ -531,23 +530,40 @@ mod tests {
     #[test]
     fn a_sequence_downloads_whole_after_the_render() {
         let mut o = Outputs::new();
-        o.add("/matte_0000.png");
+        o.add("/matte_0000.png", Arc::from([0]));
         assert!(o.take(true).is_empty(), "nothing leaves while the worker still sends pictures");
-        o.add("/matte_0002.png");
-        o.add("/matte_0001.png");
-        o.add("/matte_0001.png");
-        let names: Vec<String> = o.take(false).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, ["matte_0000.png", "matte_0001.png", "matte_0002.png"]);
+        o.add("/matte_0002.png", Arc::from([2]));
+        o.add("/matte_0001.png", Arc::from([9]));
+        o.add("/matte_0001.png", Arc::from([1]));
+        let out: Vec<_> = o.take(false).into_iter().map(|(name, bytes)| (name, bytes[0])).collect();
+        assert_eq!(out, [("matte_0000.png".to_owned(), 0), ("matte_0001.png".to_owned(), 1), ("matte_0002.png".to_owned(), 2)]);
         assert!(o.is_empty() && o.take(false).is_empty());
     }
 
     #[test]
     fn outputs_of_the_same_name_are_all_kept() {
         let mut o = Outputs::new();
-        o.add("/a/shot.mov");
-        o.add("/b/shot.mov");
+        o.add("/a/shot.mov", Arc::from([1]));
+        o.add("/b/shot.mov", Arc::from([2]));
+        let out: Vec<_> = o.take(false).into_iter().map(|(name, bytes)| (name, bytes[0])).collect();
+        assert_eq!(out, [("shot (2).mov".to_owned(), 2), ("shot.mov".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn pending_render_keeps_its_bytes_when_the_file_table_changes() {
+        let s = store();
+        let mut o = Outputs::new();
+        let path = "/shot.png";
+        let rendered = Arc::<[u8]>::from(&b"rendered frame"[..]);
+        s.put_file(path, rendered.clone(), false);
+        o.add(path, rendered.clone());
+        assert!(o.take(true).is_empty());
+        s.put_file(path, Arc::from(&b"unrelated image"[..]), true);
+        assert_eq!(&*s.file(path).unwrap(), b"unrelated image");
         let out = o.take(false);
-        assert_eq!(out, [("shot (2).mov".to_string(), "/b/shot.mov".to_string()), ("shot.mov".to_string(), "/a/shot.mov".to_string())]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, "shot.png");
+        assert!(Arc::ptr_eq(&out[0].1, &rendered), "the download keeps the rendered bytes without copying them");
     }
 
     #[test]
