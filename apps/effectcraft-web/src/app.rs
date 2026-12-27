@@ -349,7 +349,7 @@ async fn run(canvas_id: String) -> Result<(), JsValue> {
     // An explicit `"demo"` start leaves the saved session alone until the user opens or edits something.
     let keep_session = !empty && startup.keeps_session();
     browse::restore();
-    if only_tab {
+    if persist::durable() {
         diskcache::init();
     }
     storage::refresh();

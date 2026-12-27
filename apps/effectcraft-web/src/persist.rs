@@ -10,6 +10,7 @@
 //!   ([`restore`]).
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use effectcraft_engine::Session;
 use effectcraft_engine::config::ConfigStore;
@@ -26,8 +27,10 @@ extern "C" {
     fn hold_session_js() -> js_sys::Promise;
     #[wasm_bindgen(js_name = storeOpen)]
     fn store_open(prefer: &str) -> js_sys::Promise;
-    #[wasm_bindgen(js_name = storeLoadAll)]
-    fn store_load_all() -> js_sys::Promise;
+    #[wasm_bindgen(js_name = storeActivate)]
+    fn store_activate() -> bool;
+    #[wasm_bindgen(js_name = storeUseMemory)]
+    fn store_use_memory();
     #[wasm_bindgen(js_name = storePut)]
     fn store_put(key: &str, data: js_sys::Uint8Array, modified: f64) -> js_sys::Promise;
     #[wasm_bindgen(js_name = storeDelete)]
@@ -59,7 +62,7 @@ pub fn backend() -> String {
 
 /// Whether storage-only saves have a durable backend in this tab.
 pub fn durable() -> bool {
-    BACKEND.with(|b| matches!(b.borrow().as_str(), "opfs" | "indexeddb"))
+    STORE.on_change.get().is_some() && BACKEND.with(|b| matches!(b.borrow().as_str(), "opfs" | "indexeddb"))
 }
 
 /// The last storage error (quota exceeded…), if any.
@@ -86,25 +89,54 @@ pub fn writing() -> bool {
 /// Open the browser storage and read everything into the store. `prefer` forces a backend
 /// (`?storage=indexeddb` / `memory`; empty = OPFS, then IndexedDB). Returns the entry count.
 pub async fn load(prefer: &str) -> Result<usize, String> {
-    let name = JsFuture::from(store_open(prefer)).await.map_err(js_err)?;
-    BACKEND.with(|b| *b.borrow_mut() = name.as_string().unwrap_or_default());
-    let all = JsFuture::from(store_load_all()).await.map_err(js_err)?;
-    let all: js_sys::Array = all.dyn_into().map_err(js_err)?;
-    let n = all.length() as usize;
-    {
-        let mut m = STORE.lock();
-        for e in all.iter() {
-            let get = |k: &str| js_sys::Reflect::get(&e, &k.into()).unwrap_or(JsValue::UNDEFINED);
-            let Some(key) = get("key").as_string() else { continue };
-            let data: js_sys::Uint8Array = match get("data").dyn_into() {
-                Ok(d) => d,
-                Err(_) => continue,
-            };
-            m.load(&key, data.to_vec().into(), get("modified").as_f64().unwrap_or(0.0));
+    BACKEND.with(|b| *b.borrow_mut() = "memory".into());
+    let prepared = prepare(prefer).await;
+    STORE.on_change.get_or_init(|| schedule_flush);
+    match prepared {
+        Ok((name, entries)) => {
+            let n = entries.len();
+            {
+                let mut mirror = STORE.lock();
+                for (key, data, modified) in entries {
+                    mirror.load(&key, data, modified);
+                }
+            }
+            if !store_activate() {
+                return unavailable("Could not activate prepared browser storage".into());
+            }
+            BACKEND.with(|b| *b.borrow_mut() = name);
+            Ok(n)
         }
+        Err(error) => unavailable(error),
     }
-    let _ = STORE.on_change.set(schedule_flush);
-    Ok(n)
+}
+
+fn unavailable(error: String) -> Result<usize, String> {
+    store_use_memory();
+    BACKEND.with(|b| *b.borrow_mut() = "memory".into());
+    LAST_ERROR.with(|l| *l.borrow_mut() = Some(error.clone()));
+    Err(error)
+}
+
+type StoredEntry = (String, Arc<[u8]>, f64);
+
+/// Validate the whole result before touching the mirror; never use a partial startup listing.
+async fn prepare(prefer: &str) -> Result<(String, Vec<StoredEntry>), String> {
+    let ready = JsFuture::from(store_open(prefer)).await.map_err(js_err)?;
+    let get = |value: &JsValue, key: &str| js_sys::Reflect::get(value, &key.into()).map_err(js_err);
+    let name = get(&ready, "name")?.as_string().ok_or("Missing browser storage name")?;
+    if !matches!(name.as_str(), "opfs" | "indexeddb" | "memory") {
+        return Err("Unknown browser storage backend".into());
+    }
+    let all: js_sys::Array = get(&ready, "entries")?.dyn_into().map_err(js_err)?;
+    let mut entries = Vec::with_capacity(all.length() as usize);
+    for e in all.iter() {
+        let key = get(&e, "key")?.as_string().ok_or("Missing browser storage key")?;
+        let data: js_sys::Uint8Array = get(&e, "data")?.dyn_into().map_err(js_err)?;
+        let modified = get(&e, "modified")?.as_f64().unwrap_or(0.0);
+        entries.push((key, data.to_vec().into(), modified));
+    }
+    Ok((name, entries))
 }
 
 /// Write pending changes to the browser storage (in the background; one flush at a time).

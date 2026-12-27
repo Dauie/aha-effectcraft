@@ -30,7 +30,8 @@ async function host(persist, siteData = new Map()) {
 test('opening, reading and saving do not wait for an unanswered permission', {timeout: 2000}, async () => {
   let calls = 0;
   const {module: m, activation, files} = await host(() => { calls++; return new Promise(() => {}); });
-  assert.equal(await m.storeOpen(''), 'opfs');
+  assert.deepEqual(await m.storeOpen(''), {name:'opfs', entries:[]});
+  assert.equal(m.storeActivate(), true);
   assert.deepEqual(await m.storeLoadAll(), []);
   assert.equal(calls, 0, 'startup never requests permission');
   m.storePersistAfterEdit();
@@ -51,6 +52,7 @@ for (const granted of [true, false]) {
     const ask = async () => { calls++; return granted; };
     const site = new Map(), first = await host(ask, site);
     await first.module.storeOpen('');
+    assert.equal(first.module.storeActivate(), true);
     first.activation.hasBeenActive = true;
     first.module.storePersistAfterEdit();
     await Promise.resolve();
@@ -58,6 +60,7 @@ for (const granted of [true, false]) {
     assert.equal(calls, 1);
     const reopened = await host(ask, site);
     await reopened.module.storeOpen('');
+    assert.equal(reopened.module.storeActivate(), true);
     reopened.activation.hasBeenActive = true;
     reopened.module.storePersistAfterEdit();
     assert.equal(calls, 1, 'reopening the origin does not start another automatic prompt');
@@ -69,7 +72,8 @@ for (const granted of [true, false]) {
 test('a memory-only tab never offers to make its storage persistent', async () => {
   let calls = 0;
   const site = new Map(), {module: m, activation} = await host(async () => { calls++; return true; }, site);
-  assert.equal(await m.storeOpen('memory'), 'memory');
+  assert.deepEqual(await m.storeOpen('memory'), {name:'memory', entries:[]});
+  assert.equal(m.storeActivate(), true);
   activation.hasBeenActive = true;
   m.storePersistAfterEdit();
   assert.equal(calls, 0);

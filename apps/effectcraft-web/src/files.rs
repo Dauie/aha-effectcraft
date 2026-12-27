@@ -293,6 +293,13 @@ pub type PickedBytes = (String, Arc<[u8]>);
 /// Read a whole drop without touching the table. A partial read is not an Open request.
 pub fn read_drop(dropped: Vec<web_sys::File>, then: impl FnOnce(Result<Vec<PickedBytes>, String>) + 'static) {
     wasm_bindgen_futures::spawn_local(async move {
+        let mut names = std::collections::BTreeSet::new();
+        for file in &dropped {
+            let name = file.name();
+            if !names.insert(name.clone()) {
+                return then(Err(format!("Two dropped files are named ‘{name}’. Rename one or import them separately.")));
+            }
+        }
         let mut staged = Vec::new();
         for file in dropped {
             let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {

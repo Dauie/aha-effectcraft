@@ -139,7 +139,8 @@ globalThis.indexedDB = {
 };
 
 const host = await import(pathToFileURL(join(here, "../js/host.js")));
-assert.equal(await host.storeOpen("indexeddb"), "indexeddb");
+assert.deepEqual(await host.storeOpen("indexeddb"), { name: "indexeddb", entries: [] });
+assert.equal(host.storeActivate(), true);
 const stored = (key) => databases.get("effectcraft").stores.get("entries").get(key);
 const bytes = (s) => new TextEncoder().encode(s);
 const text = (row) => row && new TextDecoder().decode(new Uint8Array(row.data));

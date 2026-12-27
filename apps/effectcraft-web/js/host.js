@@ -30,7 +30,8 @@ const DIR = "effectcraft";
 const DB = "effectcraft";
 const STORE = "entries";
 const PERSISTENCE_REQUESTED = "com.ahaos.studio.parallax.persistence-requested";
-let backend = null;
+let backend = memory();
+let preparedBackend = null;
 let persistenceRequested = false;
 
 // OPFS file names can't hold "/": keys are percent-encoded.
@@ -127,17 +128,40 @@ function memory() {
   };
 }
 
-/// Open the store: OPFS, else IndexedDB, else memory (nothing persists). Resolves with the
-/// backend's name. `prefer` ("opfs" | "indexeddb" | "memory") forces one (tests).
+/// Prepare OPFS, else IndexedDB, else memory. Failure to *open* a backend can fall back;
+/// a failed read after opening cannot: the tab has not seen all the saved files. No writes
+/// reach the candidate until the app has installed the full mirror and the write hook.
 export async function storeOpen(prefer) {
+  storeUseMemory();
   const order = { opfs: [opfs, idb, memory], indexeddb: [idb, memory], memory: [memory] }[prefer] ?? [opfs, idb, memory];
   for (const make of order) {
-    try { backend = await make(); break; } catch (e) { console.info(`storage: ${make.name}: ${e.message ?? e}`); }
+    let candidate;
+    try { candidate = await make(); } catch (e) {
+      console.info(`storage: ${make.name}: ${e.message ?? e}`);
+      continue;
+    }
+    const entries = await candidate.loadAll();
+    preparedBackend = candidate;
+    return { name: candidate.name, entries };
   }
-  return backend.name;
+  throw new Error("Could not open browser storage");
 }
 
-/// Every stored entry: [{key, data: Uint8Array, modified}].
+/// Publish the fully read store after the app has installed its mirror and write hook.
+export function storeActivate() {
+  if (preparedBackend === null) return false;
+  backend = preparedBackend;
+  preparedBackend = null;
+  return true;
+}
+
+/// Abandon an unread or unusable candidate. An explicit flush can only reach volatile data.
+export function storeUseMemory() {
+  preparedBackend = null;
+  backend = memory();
+}
+
+/// Every entry of the active store: [{key, data: Uint8Array, modified}].
 export async function storeLoadAll() { return backend.loadAll(); }
 export async function storePut(key, data, modified) { return backend.put(key, data, modified); }
 export async function storeDelete(key) { return backend.del(key); }
