@@ -106,6 +106,12 @@ pub struct WebApp {
     pub document_title: String,
 }
 
+impl WebApp {
+    fn publish_leave_guard(&self) {
+        hold_leave(self.app.session.is_dirty() || self.app.session.is_rendering() || files::outputs_waiting() || persist::writing());
+    }
+}
+
 impl eframe::App for WebApp {
     /// Take dropped files out of `raw_input` before eframe can replay them on a hidden tab, read them asynchronously
     /// through `open_or_import`, then run the shared app's input hook.
@@ -142,8 +148,8 @@ impl eframe::App for WebApp {
         // Render Queue outputs written this frame (here or by a worker) → downloads.
         let rendering = self.app.session.is_rendering();
         files::flush_downloads(rendering);
-        // The browser asks before the page goes while something would be lost.
-        hold_leave(self.app.session.is_dirty() || rendering || files::outputs_waiting() || persist::writing());
+        // Also publish from logic: a hidden tab may run without drawing.
+        self.publish_leave_guard();
         // The user's own work after a demo start is worth keeping too: turn the snapshot on.
         if self.demo_start && (self.app.session.path.is_some() || self.app.session.is_dirty()) {
             self.demo_start = false;
@@ -166,6 +172,7 @@ impl eframe::App for WebApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
+        self.publish_leave_guard();
         crate::aha_handoff::after_editor(ui);
     }
 }
