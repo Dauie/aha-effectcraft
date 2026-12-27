@@ -101,16 +101,20 @@ pub fn info() -> JsValue {
 }
 
 /// Save the project to browser storage without downloading it: `path` (default: its current
-/// path, or `/<project name>.ecproj`). Resolves with `{path, bytes}`.
+/// path, or `/<project name>.ecproj`). Resolves with `{path, bytes}`; a memory-only tab
+/// must use a download, and this call rejects without changing the project.
 #[wasm_bindgen(js_name = saveToBrowser)]
 pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
     js_sys::Promise::new(&mut |resolve, reject| {
         let path = path.clone();
         crate::post(move |app| {
+            if !crate::persist::durable() {
+                let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("This tab can't save to browser storage. Download the project instead."));
+                return;
+            }
             let p = path.or_else(|| app.session.path.clone()).unwrap_or_else(|| format!("/{}.ecproj", app.session.project_name()));
             let p = if p.starts_with('/') { p } else { format!("/{p}") };
-            crate::files::save_quietly(&p);
-            match app.session.execute("file.saveAs", json!({"path": p})) {
+            match crate::files::save_quietly(&p, || app.session.execute("file.saveAs", json!({"path": p}))) {
                 Ok(v) => {
                     let _ = resolve.call1(&JsValue::NULL, &to_js(&v));
                 }

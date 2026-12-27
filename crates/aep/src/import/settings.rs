@@ -12,9 +12,9 @@ use crate::import::report::{Collector, LossCategory};
 pub(crate) fn color_space(name: &str) -> Option<ColorSpace> {
     match name {
         "sRGB IEC61966-2.1" => Some(ColorSpace::Srgb),
-        // The second name is the one After Effects shows for the profile EffectCraft's exporter
-        // writes (its description tag) once it re-saves such a project.
-        "Rec.709 Gamma 2.4" | "Rec.709 Gamma 2.4 (Aha Parallax)" => Some(ColorSpace::Rec709),
+        // After Effects can use the ICC description of either an older EffectCraft export
+        // or a new Aha Parallax export as the profile name when it re-saves the project.
+        "Rec.709 Gamma 2.4" | "Rec.709 Gamma 2.4 (EffectCraft)" | "Rec.709 Gamma 2.4 (Aha Parallax)" => Some(ColorSpace::Rec709),
         _ => None,
     }
 }
@@ -92,8 +92,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rec709_under_both_names() {
+    fn rec709_accepts_after_effects_and_both_exported_profile_names() {
         assert_eq!(color_space("Rec.709 Gamma 2.4"), Some(ColorSpace::Rec709));
+        assert_eq!(color_space("Rec.709 Gamma 2.4 (EffectCraft)"), Some(ColorSpace::Rec709));
         assert_eq!(color_space("Rec.709 Gamma 2.4 (Aha Parallax)"), Some(ColorSpace::Rec709));
         assert_eq!(color_space("Rec.709 Gamma 2.4 (other)"), None);
     }

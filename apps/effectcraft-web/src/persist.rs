@@ -57,6 +57,11 @@ pub fn backend() -> String {
     BACKEND.with(|b| b.borrow().clone())
 }
 
+/// Whether storage-only saves have a durable backend in this tab.
+pub fn durable() -> bool {
+    BACKEND.with(|b| matches!(b.borrow().as_str(), "opfs" | "indexeddb"))
+}
+
 /// The last storage error (quota exceeded…), if any.
 pub fn last_error() -> Option<String> {
     LAST_ERROR.with(|e| e.borrow().clone())
@@ -70,7 +75,7 @@ pub(crate) fn js_err(e: JsValue) -> String {
 /// Whether this tab is the one that keeps its work in browser storage. Two tabs on one storage
 /// would replace each other's session and files, so a second tab works from memory.
 pub async fn hold_session() -> bool {
-    JsFuture::from(hold_session_js()).await.ok().and_then(|v| v.as_bool()).unwrap_or(true)
+    JsFuture::from(hold_session_js()).await.ok().and_then(|v| v.as_bool()) == Some(true)
 }
 
 /// Whether a change has not reached browser storage yet.

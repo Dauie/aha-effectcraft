@@ -741,7 +741,6 @@ export function showDeviceLost(message, kept) {
   const reload = document.createElement("button");
   reload.textContent = "Reload";
   reload.onclick = async () => {
-    leaving = kept;
     reload.disabled = true;
     try {
       await self.effectcraft.flush();
@@ -749,13 +748,10 @@ export function showDeviceLost(message, kept) {
       text.textContent = `Writing to browser storage failed (${e?.message || e}). Save the project, or reload anyway and lose the changes.`;
       reload.textContent = "Reload Anyway";
       reload.disabled = false;
-      reload.onclick = () => {
-        leaving = true;
-        location.reload();
-      };
+      reload.onclick = () => reloadPage(true);
       return;
     }
-    location.reload();
+    reloadPage(kept);
   };
   const buttons = document.createElement("div");
   buttons.append(save, reload);
@@ -766,7 +762,17 @@ export function showDeviceLost(message, kept) {
 // ------------------------------------------------------------------ work that would be lost
 
 let unsaved = false;
-let leaving = false; // the person chose to reload and has been told what that means
+let leaving = false; // only for a reload that will now recover the work or was explicitly approved
+
+function reloadPage(approved) {
+  leaving = approved;
+  try {
+    location.reload();
+  } catch (error) {
+    leaving = false;
+    throw error;
+  }
+}
 
 /// Whether the browser asks before the page is closed or reloaded.
 export function holdLeave(on) {
@@ -775,7 +781,9 @@ export function holdLeave(on) {
 
 if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", (e) => {
-    if (unsaved && !leaving) {
+    const approved = leaving;
+    leaving = false;
+    if (unsaved && !approved) {
       e.preventDefault();
       e.returnValue = "";
     }
@@ -785,13 +793,16 @@ if (typeof window !== "undefined") {
 /// Resolves to whether this tab may keep its work in browser storage: true for the first tab, which
 /// holds the lock until it closes. After a reload the old page may need a moment to let go.
 export async function holdSession() {
-  if (!navigator.locks) return true;
-  return new Promise((resolve) => {
-    navigator.locks
-      .request("aha-parallax-session", { signal: AbortSignal.timeout(1500) }, () => {
-        resolve(true);
-        return new Promise(() => {});
-      })
-      .catch((e) => resolve(e?.name !== "TimeoutError" && e?.name !== "AbortError"));
-  });
+  try {
+    const locks = navigator.locks;
+    if (!locks) return false;
+    return await new Promise((resolve) => {
+      locks.request("aha-parallax-session", { mode: "exclusive", signal: AbortSignal.timeout(1500) }, (lock) => {
+        resolve(lock != null);
+        if (lock != null) return new Promise(() => {});
+      }).catch(() => resolve(false));
+    });
+  } catch {
+    return false;
+  }
 }

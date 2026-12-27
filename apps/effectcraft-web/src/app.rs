@@ -71,6 +71,10 @@ pub(crate) fn open_or_import(app: &mut EffectcraftApp, paths: Vec<String>) {
     {
         app.ui.status = e.to_string();
     }
+    import_paths(app, media);
+}
+
+fn import_paths(app: &mut EffectcraftApp, media: Vec<String>) {
     if !media.is_empty() {
         match app.session.execute("file.import", json!({"paths": media})) {
             Ok(r) => {
@@ -83,13 +87,50 @@ pub(crate) fn open_or_import(app: &mut EffectcraftApp, paths: Vec<String>) {
     }
 }
 
-/// Files dropped on the page. A dropped project asks about unsaved changes first, as File ▸ Open does.
-fn open_dropped(app: &mut EffectcraftApp, paths: Vec<String>) {
-    let project = paths.iter().rfind(|p| p.to_ascii_lowercase().ends_with(".ecproj")).cloned();
-    let ctx = CTX.with(|c| c.borrow().clone());
-    let (Some(project), Some(ctx), true) = (project, ctx, app.session.is_dirty()) else { return open_or_import(app, paths) };
-    if let Err(e) = effectcraft_ui_egui::menus::invoke(app, &ctx, "file.open", json!({"path": project})) {
-        app.ui.status = e;
+struct DropIntake<'a>(&'a mut EffectcraftApp);
+
+impl crate::browser_drop::Intake for DropIntake<'_> {
+    type Bytes = Arc<[u8]>;
+    type Media = files::PickedBytes;
+    type Opened = serde_json::Value;
+    type Error = effectcraft_engine::EngineError;
+
+    fn occupied(&self, path: &str) -> bool {
+        self.0.session.path.as_deref() == Some(path) || files::get(path).is_some()
+    }
+    fn stage(&mut self, path: &str, bytes: &Self::Bytes) {
+        files::STORE.put_file(path, bytes.clone(), false);
+    }
+    fn open(&mut self, path: &str) -> Result<Self::Opened, Self::Error> {
+        self.0.session.execute("file.open", json!({"path": path}))
+    }
+    fn discard_stage(&mut self, path: &str) {
+        files::STORE.remove_file(path);
+    }
+    fn opened(&mut self, path: &str, bytes: &Self::Bytes, media: Vec<Self::Media>) {
+        files::put(path, bytes.clone());
+        self.0.ui.start_screen = false;
+        import_paths(self.0, files::keep_footage(media));
+        crate::storage::request_after_edit();
+    }
+}
+
+/// No project bytes or companion media enter the table until consent and a successful Open.
+fn open_dropped(app: &mut EffectcraftApp, files: Vec<files::PickedBytes>) {
+    use crate::browser_drop::{self, Batch};
+
+    match browser_drop::split(files, |(name, _)| {
+        name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("ecproj") || ext.eq_ignore_ascii_case("ecprojx"))
+    }) {
+        Ok(Batch::Media(media)) => import_paths(app, files::keep_footage(media)),
+        Ok(Batch::Open { project: (name, bytes), media }) => {
+            effectcraft_ui_egui::panels::unsaved::open_after_consent(app, move |app| {
+                if let Err(error) = browser_drop::open(&mut DropIntake(app), "", &name, &bytes, media) {
+                    app.ui.status = error.to_string();
+                }
+            });
+        }
+        Err(error) => app.ui.status = error.into(),
     }
 }
 
@@ -125,7 +166,10 @@ impl eframe::App for WebApp {
         let dropped_files = std::mem::take(&mut raw_input.dropped_files);
         let dropped: Vec<web_sys::File> = dropped_files.iter().filter_map(|f| f.web_file().cloned()).collect();
         if !dropped.is_empty() {
-            files::read_files(dropped, |paths| post(move |app| open_dropped(app, paths)));
+            files::read_drop(dropped, |read| post(move |app| match read {
+                Ok(files) => open_dropped(app, files),
+                Err(error) => app.ui.status = error,
+            }));
         }
         self.app.raw_input_hook(ctx, raw_input);
     }
@@ -305,7 +349,9 @@ async fn run(canvas_id: String) -> Result<(), JsValue> {
     // An explicit `"demo"` start leaves the saved session alone until the user opens or edits something.
     let keep_session = !empty && startup.keeps_session();
     browse::restore();
-    diskcache::init();
+    if only_tab {
+        diskcache::init();
+    }
     storage::refresh();
     let runner = eframe::WebRunner::new();
     runner
@@ -330,7 +376,7 @@ async fn run(canvas_id: String) -> Result<(), JsValue> {
                     // The canvas can't present any more (#225): the page says so over it and
                     // offers a reload, which brings the session back when browser storage keeps it.
                     let lost = gpu_failures.clone();
-                    let kept = keep_session && persist::backend() != "memory";
+                    let kept = keep_session && persist::durable();
                     rs.device.set_device_lost_callback(move |reason, message| {
                         let message = format!("GPU device lost ({reason:?}): {message}");
                         lost.report(&message, true);
@@ -352,8 +398,8 @@ async fn run(canvas_id: String) -> Result<(), JsValue> {
                 api::set_info("restored", json!(restored));
                 // The ScriptUI panels open on the last visit open again.
                 let _ = session.execute("window.restoreScriptPanels", json!({}));
-                if !only_tab {
-                    session.toast("Aha Parallax is already open in another tab. This tab keeps nothing in the browser: save your project before you close it.");
+                if !persist::durable() {
+                    session.toast("This tab can't keep work in browser storage. Download your Aha Parallax project before closing.");
                 }
                 let mut app = EffectcraftApp::new(session);
                 app.set_gpu_failure_bridge(gpu_failures);

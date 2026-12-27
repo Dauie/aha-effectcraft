@@ -46,9 +46,13 @@ pub fn list() -> Vec<(String, usize)> {
     STORE.files().into_iter().map(|(p, n, _, _)| (p, n)).collect()
 }
 
-/// The next write of `path` goes to browser storage only (no download).
-pub fn save_quietly(path: &str) {
+/// Suppress a download only around this synchronous storage-only save. A failure before
+/// writing must not turn a later ordinary Save into a quiet one.
+pub fn save_quietly<T>(path: &str, save: impl FnOnce() -> T) -> T {
     QUIET.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_string());
+    let result = save();
+    QUIET.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|p| p != path);
+    result
 }
 
 /// A rendered file (from the page's exporter or a worker): kept in the table unpersisted and
@@ -282,6 +286,38 @@ pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Vec<String>) + 'stat
     input.add_event_listener_with_callback("change", on_change.unchecked_ref())?;
     input.click();
     Ok(())
+}
+
+pub type PickedBytes = (String, Arc<[u8]>);
+
+/// Read a whole drop without touching the table. A partial read is not an Open request.
+pub fn read_drop(dropped: Vec<web_sys::File>, then: impl FnOnce(Result<Vec<PickedBytes>, String>) + 'static) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut staged = Vec::new();
+        for file in dropped {
+            let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
+                return then(Err(format!("Could not read {}. Drop the files again.", file.name())));
+            };
+            staged.push((file.name(), js_sys::Uint8Array::new(&buf).to_vec().into()));
+        }
+        then(Ok(staged));
+    });
+}
+
+/// Put companion media in a single folder (keeping image sequences together). Existing footage
+/// of the same name is not replaced.
+pub fn keep_footage(named: Vec<PickedBytes>) -> Vec<String> {
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let folder = STORE.free_folder(&named);
+    let paths = named.into_iter().map(|(name, data)| {
+        let path = format!("{folder}/{name}");
+        put(&path, data);
+        path
+    }).collect();
+    crate::storage::request_after_edit();
+    paths
 }
 
 /// Read browser files into the table (asynchronously); `then` gets their table paths. Footage never

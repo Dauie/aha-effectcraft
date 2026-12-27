@@ -54,6 +54,9 @@ pub struct Hooks {
     pub pick_files: Option<Box<dyn Fn(&[&str]) -> Vec<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     pub pick_open_project: Option<Box<dyn Fn() -> Option<String>>>,
+    /// A browser drop held off the file table until the unsaved-changes prompt accepts Open.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) dropped_project: Option<(u64, Box<dyn FnOnce(&mut crate::EffectcraftApp)>)>,
     /// Opens the audio output for preview playback (the desktop app uses cpal).
     pub audio_device: Option<audio::AudioDeviceFactory>,
     /// Lists audio output devices (Settings ▸ Audio).
