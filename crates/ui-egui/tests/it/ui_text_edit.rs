@@ -1309,8 +1309,8 @@ fn a_noncomposing_direct_commit_can_follow_a_pointer_caret_change() {
         Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
         Event::Ime(egui::ImeEvent::Commit("Y".into())),
     ]);
-    // The press in one pass, the commit in the next.
-    h.run_steps(2);
+    // The press in one frame; the commit waits for the field that the press may open (`keystrokes`).
+    h.run_steps(5);
     assert_eq!((edited(&h).1.as_str(), edited(&h).2, edited(&h).3), ("aYbcd", 2, 2), "only an interrupted composition is rejected");
     assert_eq!(h.state().session.history.undo.len(), undo + 1);
     h.state_mut().session.execute("edit.undo", json!({})).unwrap();
@@ -1524,7 +1524,8 @@ fn old_commit_then_fence_then_outside_pointer_keeps_the_prefix_rejected() {
         Event::Text("BAD".into()),
         Event::Paste("BAD".into()),
     ]);
-    h.run_steps(1);
+    // Until the last of them has arrived: each comes in a frame of its own (`keystrokes`).
+    h.run_steps(8);
     assert_eq!(layer_doc(&h.state().session, LayerId(layer)).unwrap().text, "abcd", "F cannot admit its preceding old commit or the outside suffix");
     h.input_mut().events.push(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(1);

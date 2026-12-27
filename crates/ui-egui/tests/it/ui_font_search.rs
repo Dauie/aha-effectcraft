@@ -248,7 +248,8 @@ fn font_menu_grows_back_after_an_empty_search() {
     for pressed in query.chars().flat_map(|_| [true, false]) {
         h.input_mut().events.push(Event::Key { key: Key::Backspace, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
     }
-    h.run_steps(3);
+    // Each Backspace has a frame of its own (`keystrokes`).
+    h.run_steps(query.len() + 3);
     // (Within a row: the list scrolls to the current font on opening and to the top when cleared.)
     assert!(rows(&h) + 1 >= full, "cleared, the menu shows as many fonts as when it opened: {} of {full}", rows(&h));
     assert_eq!(search(&h), field, "the search field stays put");

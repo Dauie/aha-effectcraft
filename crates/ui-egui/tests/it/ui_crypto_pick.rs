@@ -1864,8 +1864,10 @@ fn a_frame_step_between_press_and_release_drops_the_click() {
     ev.push(key(true));
     ev.push(key(false));
     ev.push(Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-    h.step();
-    h.step();
+    // The press, the PageDown and the release each reach the app in a frame of their own (`keystrokes`).
+    for _ in 0..4 {
+        h.step();
+    }
     assert!(h.state().session.time().seconds() > 0.0, "the PageDown stepped");
     assert!(h.state().ui.status.starts_with("Pick not made"), "{:?}", h.state().ui.status);
     for _ in 0..40 {
