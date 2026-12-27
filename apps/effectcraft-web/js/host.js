@@ -29,7 +29,9 @@ export function installCanvasShortcuts(canvas) {
 const DIR = "effectcraft";
 const DB = "effectcraft";
 const STORE = "entries";
+const PERSISTENCE_REQUESTED = "com.ahaos.studio.parallax.persistence-requested";
 let backend = null;
+let persistenceRequested = false;
 
 // OPFS file names can't hold "/": keys are percent-encoded.
 const enc = (k) => encodeURIComponent(k);
@@ -132,8 +134,6 @@ export async function storeOpen(prefer) {
   for (const make of order) {
     try { backend = await make(); break; } catch (e) { console.info(`storage: ${make.name}: ${e.message ?? e}`); }
   }
-  // Ask the browser not to evict the store under storage pressure (granted for installed apps).
-  try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch {}
   return backend.name;
 }
 
@@ -142,8 +142,22 @@ export async function storeLoadAll() { return backend.loadAll(); }
 export async function storePut(key, data, modified) { return backend.put(key, data, modified); }
 export async function storeDelete(key) { return backend.del(key); }
 
+/// The first save or import may offer to keep the data. A browser can leave this prompt
+/// unanswered indefinitely; neither opening the editor nor saving/importing waits for it.
+export function storePersistAfterEdit() {
+  if (!backend || backend.name === "memory" || persistenceRequested || navigator.userActivation?.hasBeenActive === false) return;
+  // Clearing site data resets the offer. If storage is blocked, the in-page flag still works.
+  try { if (localStorage.getItem(PERSISTENCE_REQUESTED) === "1") return; } catch {}
+  void storePersist();
+}
+
 /// Ask the browser to keep the origin's storage under pressure; resolves with whether it is.
+/// The explicit Settings action stays available after this document's automatic request.
 export async function storePersist() {
+  persistenceRequested = true;
+  if (backend && backend.name !== "memory") {
+    try { localStorage.setItem(PERSISTENCE_REQUESTED, "1"); } catch {}
+  }
   try {
     if (navigator.storage?.persist) return await navigator.storage.persist();
   } catch {}

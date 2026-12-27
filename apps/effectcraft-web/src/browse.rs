@@ -181,6 +181,9 @@ impl Browser for WebBrowser {
     fn fetch(&self, paths: &[String], params: &Value) -> bool {
         let missing: Vec<String> = paths.iter().filter(|p| p.starts_with(&format!("{FOLDERS}/")) && crate::files::get(p).is_none()).cloned().collect();
         if missing.is_empty() {
+            if !paths.is_empty() {
+                crate::storage::request_after_edit();
+            }
             return true;
         }
         let params = params.clone();
@@ -197,6 +200,7 @@ impl Browser for WebBrowser {
             }
             crate::post(move |app| match app.session.execute("mediaBrowser.import", params) {
                 Ok(r) => {
+                    crate::storage::request_after_edit();
                     if let Some(errs) = r["errors"].as_array().filter(|e| !e.is_empty()) {
                         app.ui.status = errs.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; ");
                     }
@@ -264,6 +268,9 @@ impl Browser for WebBrowser {
                     // Cancelled: nothing to report.
                     if n == 0 && unread.is_empty() {
                         return;
+                    }
+                    if n > 0 {
+                        crate::storage::request_after_edit();
                     }
                     crate::post(move |app| {
                         app.ui.status = format!("{n} file(s) added to Browser Storage");

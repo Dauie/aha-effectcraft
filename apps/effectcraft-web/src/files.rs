@@ -137,7 +137,12 @@ impl Services for WebServices {
         if quiet || crate::is_worker() {
             return Ok(());
         }
-        download(file_name(path), data).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))
+        download(file_name(path), data).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))?;
+        // Browser snapshots and auto-saves don't use the project download path.
+        if std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ecproj") || ext.eq_ignore_ascii_case("ecprojx")) {
+            crate::storage::request_after_edit();
+        }
+        Ok(())
     }
     fn store_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         put(path, data.into());
@@ -292,6 +297,7 @@ pub fn read_files(picked: Vec<web_sys::File>, then: impl FnOnce(Vec<String>) + '
             }
         }
         let (projects, media): (Vec<_>, Vec<_>) = read.into_iter().partition(|(p, _)| p.to_ascii_lowercase().ends_with(".ecproj"));
+        let has_footage = !media.is_empty();
         let named: Vec<(String, Arc<[u8]>)> = media.into_iter().map(|(p, d)| (p.trim_start_matches('/').to_string(), d)).collect();
         let folder = STORE.free_folder(&named);
         let files = projects.into_iter().chain(named.into_iter().map(|(n, d)| (format!("{folder}/{n}"), d)));
@@ -301,5 +307,8 @@ pub fn read_files(picked: Vec<web_sys::File>, then: impl FnOnce(Vec<String>) + '
             paths.push(path);
         }
         then(paths);
+        if has_footage {
+            crate::storage::request_after_edit();
+        }
     });
 }
