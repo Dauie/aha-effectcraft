@@ -31,6 +31,8 @@ pub enum Place {
 impl Place {
     /// [`Place::Field`] while an egui text field has the keyboard, else [`Place::Keys`]. An app
     /// that types on its own canvas says [`Place::Field`] itself while it does.
+    ///
+    /// A field that is gone still counts for one frame, unless the app takes the focus from it in the frame it closes.
     pub fn of(ctx: &egui::Context) -> Self {
         if ctx.text_edit_focused() { Self::Field } else { Self::Keys }
     }
@@ -48,6 +50,9 @@ pub struct Keystrokes {
     handed: Option<(u64, Vec<Event>)>,
     /// Whether the last keystroke may open or move a text field.
     opening: Opening,
+    /// The last keystroke may have closed the text field it went to, although egui leaves that the
+    /// keyboard until a frame has passed without it.
+    left_field: bool,
     /// Frames without a keystroke since then.
     idle: u8,
     /// What had the keyboard when the last frame began.
@@ -215,7 +220,8 @@ fn repeats(events: &[Event], at: usize, held: Option<Key>) -> bool {
 
 impl Keystrokes {
     /// Leaves in `raw` what the coming frame may take and keeps the rest for the next ones.
-    /// `place` is what takes the keys now, usually [`Place::of`].
+    /// `place` is what takes the keys now, usually [`Place::of`]. An app that takes a key out of the
+    /// events because of another one in the same frame does it before this call.
     pub fn hand_over(&mut self, ctx: &egui::Context, raw: &mut RawInput, place: Place) {
         // Another window's input is not in this order.
         if raw.viewport_id != ViewportId::ROOT {
@@ -224,7 +230,9 @@ impl Keystrokes {
         let focused = ctx.memory(|m| m.focused());
         let new_field = place != Place::Keys && focused.is_some() && focused != self.focused;
         self.focused = focused;
-        if self.split(raw, place, new_field, ctx.cumulative_pass_nr()) {
+        // A hidden window has no frames. Once it is shown, this runs again before its first one.
+        let hidden = raw.viewports.get(&raw.viewport_id).and_then(egui::ViewportInfo::visible) == Some(false);
+        if self.split(raw, place, new_field, ctx.cumulative_pass_nr()) && !hidden {
             ctx.request_repaint();
         }
     }
@@ -240,7 +248,7 @@ impl Keystrokes {
             // back in front of the new events; one that keeps it is right here too.
             let given_back = if raw.events.starts_with(handed) { handed.len() } else { 0 };
             self.take(raw, given_back);
-            return false;
+            return !self.waiting.is_empty();
         }
         self.take(raw, 0);
         let waiting = self.waiting.make_contiguous();
@@ -250,6 +258,7 @@ impl Keystrokes {
             Opening::UnlessField => place == Place::Keys,
             Opening::Always => true,
         };
+        let opening = opening || (self.left_field && place == Place::Field && !new_field && self.idle == 0);
         let was_settling = std::mem::take(&mut self.settling);
         if let Some(first) = waiting.iter().position(|e| step(e).is_some())
             && let Some(next) = step(&waiting[first])
@@ -261,7 +270,14 @@ impl Keystrokes {
             }
         }
         match last.and_then(|at| step(&waiting[at])) {
-            Some(step) => (self.opening, self.idle) = (step.opening(), 0),
+            Some(step) => {
+                (self.opening, self.idle) = (step.opening(), 0);
+                self.left_field = match step {
+                    Step::Act(Key::Enter | Key::Tab) | Step::Click => matches!(place, Place::Field | Place::Entry),
+                    Step::Act(key) => place == Place::Entry && moves(key),
+                    _ => false,
+                };
+            }
             None => self.idle = self.idle.saturating_add(1),
         }
         for (event, latin) in self.waiting.drain(..count).zip(self.latin.drain(..count)) {

@@ -28,7 +28,7 @@ fn preedit(t: &str) -> Event {
     Event::Ime(ImeEvent::Preedit { text: t.into(), active_range_chars: None })
 }
 
-/// The events of typing `keys`: `\n` is Enter, `\t` Tab, `^` Shift+Tab, `<` Backspace. A browser's canvas sends a
+/// The events of typing `keys`: `\n` is Enter, `\t` Tab, `^` Shift+Tab, `<` Backspace, `>` the right arrow. A browser's canvas sends a
 /// letter's text before its key, every other source after it.
 fn typed(keys: &str, text_first: bool) -> Vec<Vec<Event>> {
     let stroke = |c: char| match c {
@@ -36,8 +36,10 @@ fn typed(keys: &str, text_first: bool) -> Vec<Vec<Event>> {
         '\t' => press(Key::Tab),
         '^' => shifted(Key::Tab),
         '<' => press(Key::Backspace),
+        '>' => press(Key::ArrowRight),
         _ => {
-            let k = if c == ' ' { Key::Space } else { Key::from_name(&c.to_string()).expect("a key") };
+            let k = if c == ' ' { Some(Key::Space) } else { Key::from_name(&c.to_string()) };
+            let Some(k) = k else { return vec![text(&c.to_string())] };
             let mut events = press(k);
             events.insert(usize::from(!text_first), text(&c.to_string()));
             events
@@ -91,7 +93,8 @@ fn a_letter_stays_with_its_key() {
     let field = [a, text("a"), b, text("b")];
     assert_eq!(frames(&field, Place::Cells), [field[..2].to_vec(), field[2..].to_vec()]);
     let after_enter = [press(Key::Enter), field[..2].to_vec()].concat();
-    assert_eq!(frames(&after_enter, Place::Field), [press(Key::Enter), field[..2].to_vec()]);
+    // Between them an empty frame, in which a field that Enter closed loses the keyboard.
+    assert_eq!(frames(&after_enter, Place::Field), [press(Key::Enter), Vec::new(), field[..2].to_vec()]);
 }
 
 #[test]
@@ -148,7 +151,7 @@ fn a_shortcut_keeps_its_modifiers_and_its_clipboard() {
     let cut = [key(Key::Delete, true, Modifiers::SHIFT), Event::Cut];
     assert_eq!(frames(&cut, Place::Keys).len(), 1);
     let paste = [text("a"), Event::Paste("b".into()), key(Key::Enter, true, Modifiers::NONE), Event::Paste("c".into())];
-    assert_eq!(frames(&paste, Place::Field).len(), 4);
+    assert_eq!(frames(&paste, Place::Field), [&paste[..1], &paste[1..2], &paste[2..3], &[], &paste[3..]]);
 }
 
 /// A Mac's browser sends no release for the Z of Cmd+Z; without one the next Cmd+Z is a repeat.
@@ -224,7 +227,7 @@ fn a_hidden_window_takes_nothing_twice_and_in_order() {
             raw.clear();
         }
         raw.push(all[3].clone());
-        assert!(!split(&mut keys, &mut raw, Place::Field, false, 7), "a hidden window is not kept busy");
+        split(&mut keys, &mut raw, Place::Field, false, 7);
         assert_eq!(raw, all[..usize::from(given_back)]);
         let mut taken = all[..1].to_vec();
         for pass in 8..12 {
@@ -237,13 +240,53 @@ fn a_hidden_window_takes_nothing_twice_and_in_order() {
 }
 
 #[test]
+fn a_hidden_window_is_not_kept_busy_but_goes_on_once_it_is_shown() {
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let (ctx, asked) = (Context::default(), Arc::new(AtomicUsize::new(0)));
+    let count = asked.clone();
+    ctx.set_request_repaint_callback(move |_| _ = count.fetch_add(1, Ordering::Relaxed));
+    let pass = |raw: RawInput| ctx.run_ui(raw, |_| {}).textures_delta.clear();
+    (0..4).for_each(|_| pass(RawInput::default()));
+    let mut keys = Keystrokes::default();
+    let mut raw = RawInput { events: vec![text("1"), key(Key::Enter, true, Modifiers::NONE)], ..Default::default() };
+    let mut hook = |raw: &mut RawInput, shown: bool| {
+        raw.viewports.entry(ViewportId::ROOT).or_default().occluded = Some(!shown);
+        raw.viewports.entry(ViewportId::ROOT).or_default().minimized = Some(false);
+        let before = asked.load(Ordering::Relaxed);
+        keys.hand_over(&ctx, raw, Place::Field);
+        asked.load(Ordering::Relaxed) > before
+    };
+    assert!(!hook(&mut raw, false) && !hook(&mut raw, false), "hidden");
+    assert!(hook(&mut raw, true), "shown: Enter still waits");
+    assert_eq!(raw.events, [text("1")]);
+    pass(raw);
+    let mut raw = RawInput::default();
+    assert!(!hook(&mut raw, true));
+    assert_eq!(raw.events, [key(Key::Enter, true, Modifiers::NONE)]);
+}
+
+#[test]
 fn one_keystroke_in_a_frame_is_never_delayed_in_a_field() {
     let mut keys = Keystrokes::default();
-    for (pass, stroke) in typed("ab\ncd\te<f", false).into_iter().enumerate() {
-        let mut raw = stroke.clone();
-        assert!(!split(&mut keys, &mut raw, Place::Field, false, pass as u64));
-        assert_eq!(raw, stroke);
+    let mut pass = 0;
+    let mut hand = |stroke: &[Event], delayed: bool| {
+        let mut raw = stroke.to_vec();
+        pass += 1;
+        assert_eq!(split(&mut keys, &mut raw, Place::Field, false, pass), delayed);
+        assert_eq!(raw, stroke[..if delayed { 0 } else { stroke.len() }]);
+    };
+    for stroke in typed("ab\n.cd\t.e<f", false) {
+        // A pause: nobody types a letter in the very next frame after Enter.
+        let pause = stroke.contains(&text("."));
+        hand(if pause { &[] } else { &stroke }, false);
     }
+    // If one does, it waits for that frame, because Enter may have closed the field.
+    hand(&press(Key::Enter), false);
+    let letter = typed("a", false).concat();
+    hand(&letter, true);
+    let mut raw = Vec::new();
+    assert!(!split(&mut keys, &mut raw, Place::Field, false, 100));
+    assert_eq!(raw, letter);
 }
 
 /// How a form reads Enter and Tab.
@@ -255,6 +298,8 @@ enum Kind {
     TakenBefore,
     /// Tab is taken out of the frame after the field was drawn; Enter ends the field, as egui does it.
     TakenAfter,
+    /// One field at a time is there, and it keeps the focus when Enter or Tab closes it: egui takes that only a frame later.
+    KeepsFocus,
 }
 
 /// Three fields. Enter stores the field's text and opens the next one `opens_after` frames later.
@@ -264,6 +309,8 @@ struct Form {
     fields: [String; 3],
     /// The field to open, and the frames until then.
     open: Option<(usize, u32)>,
+    /// The only field there, for [`Kind::KeepsFocus`].
+    shown: Option<usize>,
     /// Letters no field took: an app would read them as shortcuts.
     strayed: String,
 }
@@ -275,12 +322,16 @@ impl Form {
             self.open = (frames > 0).then(|| (field, frames - 1));
             if frames == 0 {
                 ui.memory_mut(|m| m.request_focus(ids[field]));
+                self.shown = Some(field);
             }
         }
         if ui.memory(|m| m.focused()).is_none() {
             ui.input(|i| i.events.iter().for_each(|e| if let Event::Text(t) = e { self.strayed.push_str(t) }));
         }
         for (i, id) in ids.into_iter().enumerate() {
+            if self.kind == Kind::KeepsFocus && self.shown != Some(i) {
+                continue;
+            }
             let mut take = |ui: &mut egui::Ui| {
                 if !ui.memory(|m| m.has_focus(id)) {
                     return false;
@@ -296,18 +347,23 @@ impl Form {
                     }
                 });
                 if let Some(next) = next {
-                    ui.memory_mut(|m| m.surrender_focus(id));
+                    if self.kind == Kind::KeepsFocus {
+                        self.shown = None;
+                    } else {
+                        ui.memory_mut(|m| m.surrender_focus(id));
+                    }
                     self.open = (next < 3).then_some((next, self.opens_after));
                 }
                 next.is_some()
             };
-            let taken = self.kind == Kind::TakenBefore && take(ui);
+            let before = matches!(self.kind, Kind::TakenBefore | Kind::KeepsFocus);
+            let taken = before && take(ui);
             let field = ui.add(TextEdit::singleline(&mut self.fields[i]).id(id).lock_focus(self.kind != Kind::Plain));
             if self.kind == Kind::TakenAfter && !taken {
                 take(ui);
             }
             // egui ends the field at Enter itself.
-            if self.kind != Kind::TakenBefore && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if !before && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 self.open = (i < 2).then_some((i + 1, self.opens_after));
             }
         }
@@ -317,7 +373,7 @@ impl Form {
 /// What the fields hold after `strokes`, with `per_frame` of them in each frame.
 fn filled(kind: Kind, opens_after: u32, strokes: &[Vec<Event>], per_frame: usize, repaired: bool) -> ([String; 3], String) {
     let ctx = Context::default();
-    let mut form = Form { kind, opens_after, fields: Default::default(), open: Some((0, 0)), strayed: String::new() };
+    let mut form = Form { kind, opens_after, fields: Default::default(), open: Some((0, 0)), shown: None, strayed: String::new() };
     let mut keys = Keystrokes::default();
     let mut frame = |events: Vec<Event>| {
         let mut raw = RawInput { events, ..Default::default() };
@@ -381,7 +437,7 @@ fn tab_right_after_a_field_got_the_keyboard_stays_in_it() {
     assert_ne!(run(false), ("5".to_owned(), 1), "the test does not see the fault");
 }
 
-const KINDS: [Kind; 3] = [Kind::Plain, Kind::TakenBefore, Kind::TakenAfter];
+const KINDS: [Kind; 4] = [Kind::Plain, Kind::TakenBefore, Kind::TakenAfter, Kind::KeepsFocus];
 
 #[test]
 fn enter_between_values() {
@@ -397,7 +453,7 @@ fn enter_between_values() {
 
 #[test]
 fn tab_and_shift_tab_between_values() {
-    for kind in [Kind::TakenBefore, Kind::TakenAfter] {
+    for kind in [Kind::TakenBefore, Kind::TakenAfter, Kind::KeepsFocus] {
         for opens_after in [0, 1] {
             check(kind, opens_after, &typed("12\t30\t7", false), ["12", "30", "7"]);
             check(kind, opens_after, &typed("12\t30^4<5", false), ["125", "30", ""]);
@@ -480,5 +536,125 @@ fn an_editing_shortcut_delays_nothing() {
         let mut raw = vec![event.clone()];
         assert!(!split(&mut keys, &mut raw, Place::Field, false, pass as u64));
         assert_eq!(raw, [event]);
+    }
+}
+
+/// A sheet: a letter opens the cell, and Enter, Tab or the right arrow closes it and moves on. Like a real one it is
+/// done with a frame once a letter has opened the cell, and takes the keyboard back when the cell is gone.
+#[derive(Default)]
+struct Sheet {
+    at: (usize, usize),
+    cells: std::collections::BTreeMap<(usize, usize), String>,
+    /// The open cell's text, and whether it opened in this frame.
+    open: Option<(String, bool)>,
+}
+
+impl Sheet {
+    fn step(key: Key) -> Option<(usize, usize)> {
+        match key {
+            Key::Enter => Some((1, 0)),
+            Key::Tab | Key::ArrowRight => Some((0, 1)),
+            _ => None,
+        }
+    }
+
+    fn go(&mut self, (down, right): (usize, usize)) {
+        self.at = (self.at.0 + down, self.at.1 + right);
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        let (grid, cell) = (Id::unique("grid"), Id::unique("cell"));
+        let response = ui.interact(egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(300.0, 300.0)), grid, egui::Sense::click());
+        if response.clicked() {
+            (self.at, self.open) = ((5, 5), None);
+            response.request_focus();
+        }
+        if self.open.is_none() {
+            if ui.memory(|m| m.focused()).is_none_or(|id| id == cell) {
+                response.request_focus();
+            }
+            let all = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+            ui.memory_mut(|m| m.set_focus_lock_filter(grid, all));
+            for event in ui.input(|i| i.events.clone()) {
+                match event {
+                    Event::Text(text) => {
+                        self.open = Some((text, true));
+                        break;
+                    }
+                    Event::Key { key, pressed: true, .. } => Self::step(key).into_iter().for_each(|step| self.go(step)),
+                    _ => {}
+                }
+            }
+        }
+        let Some((mut text, new)) = self.open.take() else { return };
+        let keys = [Key::Enter, Key::Tab, Key::ArrowRight];
+        let closing = keys.into_iter().find(|key| !new && ui.input_mut(|i| i.consume_key(Modifiers::NONE, *key)));
+        let mut output = TextEdit::singleline(&mut text).id(cell).lock_focus(true).return_key(None).show(ui);
+        if new {
+            ui.memory_mut(|m| m.request_focus(cell));
+            let end = egui::text::CCursor::new(text.chars().count());
+            output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            output.state.store(ui.ctx(), cell);
+        }
+        match closing.and_then(Self::step) {
+            Some(step) => {
+                self.cells.insert(self.at, text);
+                self.go(step);
+            }
+            None => self.open = Some((text, false)),
+        }
+    }
+}
+
+/// The cells after `strokes`, `per_frame` of them in a frame, and the text of a cell left open. `asks_egui`: while no
+/// cell is open the app takes egui's word for whether some text field has the keyboard.
+fn entered(strokes: &[Vec<Event>], per_frame: usize, repaired: bool, asks_egui: bool) -> (Vec<((usize, usize), String)>, Option<String>) {
+    let (ctx, mut keys, mut sheet) = (Context::default(), Keystrokes::default(), Sheet::default());
+    let empty = std::iter::repeat_n(Vec::new(), 4);
+    for events in empty.clone().chain(strokes.chunks(per_frame).map(<[_]>::concat)).chain(std::iter::repeat_n(Vec::new(), 60)) {
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0)));
+        let mut raw = RawInput { screen_rect, events, ..Default::default() };
+        if repaired {
+            let place = match Place::of(&ctx) {
+                _ if sheet.open.is_some() => Place::Entry,
+                Place::Field if asks_egui => Place::Field,
+                _ => Place::Cells,
+            };
+            keys.hand_over(&ctx, &mut raw, place);
+        }
+        ctx.run_ui(raw, |ui| sheet.show(ui)).textures_delta.clear();
+    }
+    assert!(keys.waiting.is_empty(), "nothing waits for ever");
+    (sheet.cells.into_iter().collect(), sheet.open.map(|(text, _)| text))
+}
+
+#[test]
+fn entries_in_a_sheet() {
+    let pos = egui::pos2(150.0, 250.0);
+    let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let click = vec![Event::PointerMoved(pos), button(true), button(false)];
+    let cases: [(&str, &[(usize, usize, &str)]); 5] = [
+        ("12\n30\n=1+2\n", &[(0, 0, "12"), (1, 0, "30"), (2, 0, "=1+2")]),
+        ("1\t2\t3\n", &[(0, 0, "1"), (0, 1, "2"), (0, 2, "3")]),
+        ("1>2>3\n", &[(0, 0, "1"), (0, 1, "2"), (0, 2, "3")]),
+        ("12\t345\t6>78>9\n", &[(0, 0, "12"), (0, 1, "345"), (0, 2, "6"), (0, 3, "78"), (0, 4, "9")]),
+        ("129<<34\n5<67\n", &[(0, 0, "134"), (1, 0, "67")]),
+    ];
+    for (keys, cells) in cases {
+        for (clicked, text_first) in [(false, false), (false, true), (true, false), (true, true)] {
+            let from = if clicked { 5 } else { 0 };
+            let expected: Vec<_> = cells.iter().map(|(row, column, text)| ((row + from, column + from), (*text).to_owned())).collect();
+            let mut strokes = typed(keys, text_first);
+            if clicked {
+                strokes.insert(0, click.clone());
+            }
+            for per_frame in [1, 2, 3, 5, 100] {
+                for asks_egui in [false, true] {
+                    let case = format!("{keys:?}, {per_frame} in a frame, text first: {text_first}, clicked: {clicked}, asks egui: {asks_egui}");
+                    assert_eq!(entered(&strokes, per_frame, true, asks_egui), (expected.clone(), None), "{case}");
+                }
+            }
+            assert_ne!(entered(&strokes, 100, false, false), (expected, None), "{keys:?}: the sheet loses keys without the repair");
+        }
     }
 }
