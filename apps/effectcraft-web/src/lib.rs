@@ -33,6 +33,10 @@ pub mod api;
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod browser_drop;
+#[cfg(any(target_arch = "wasm32", test))]
+mod browser_write_queue;
+#[cfg(target_arch = "wasm32")]
+mod project_save;
 #[cfg(target_arch = "wasm32")]
 pub mod audio;
 #[cfg(target_arch = "wasm32")]

@@ -27,6 +27,18 @@ const CLOSING: &[&str] = &[
     "file.runShutdownScripts",
 ];
 
+#[cfg(target_arch = "wasm32")]
+pub const SAVE_IN_PROGRESS: &str = "A project save is already in progress.";
+
+/// Even a clean project must stay open until its browser write returns.
+#[cfg(target_arch = "wasm32")]
+pub fn check_pending_write(app: &EffectcraftApp, id: &str) -> Result<(), String> {
+    if app.hooks.browser_project_save_pending && (CLOSING.contains(&id) || id == "app.quit") {
+        return Err(SAVE_IN_PROGRESS.into());
+    }
+    Ok(())
+}
+
 /// The command waiting on the prompt, and whether the user already answered it.
 #[derive(Clone, Debug, Default)]
 pub struct Pending {
@@ -40,6 +52,11 @@ pub struct Pending {
 /// Whether `id` needs the prompt first. When it does, the prompt opens holding the command and
 /// the caller must not run it (it runs once the user answers).
 pub fn guard(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if let Err(error) = check_pending_write(app, id) {
+        app.ui.status = error;
+        return true;
+    }
     if !CLOSING.contains(&id) || std::mem::take(&mut app.dialog_state.unsaved.answered) {
         return false;
     }
@@ -61,7 +78,9 @@ fn ask(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
 /// bytes are not shared with the file table, and Cancel drops the entire request.
 #[cfg(target_arch = "wasm32")]
 pub fn open_after_consent(app: &mut EffectcraftApp, open: impl FnOnce(&mut EffectcraftApp) + 'static) {
-    if app.dialog_state.unsaved.command.is_some() {
+    if let Err(error) = check_pending_write(app, "file.open") {
+        app.ui.status = error;
+    } else if app.dialog_state.unsaved.command.is_some() {
         app.ui.status = "Answer the open save prompt before dropping another project.".into();
     } else if ask(app, "file.open", &json!({})) {
         app.hooks.dropped_project = Some((app.session.script_ui.project_epoch, Box::new(open)));
@@ -76,6 +95,11 @@ pub fn open_after_consent(app: &mut EffectcraftApp, open: impl FnOnce(&mut Effec
 /// finishes it a new close is asked about as usual); a modified project holds it while the Unsaved Changes prompt
 /// asks. On macOS a close that nothing holds quits through the platform (the runtime's close path).
 pub fn close_decision(app: &mut EffectcraftApp) -> craft_ui::shell::embed::CloseDecision {
+    #[cfg(target_arch = "wasm32")]
+    if let Err(error) = check_pending_write(app, "app.quit") {
+        app.ui.status = error;
+        return crate::framework::decide(false);
+    }
     if app.device_lost_close.is_some() {
         return crate::framework::decide(true);
     }
@@ -189,6 +213,11 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
 }
 
 fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
+    #[cfg(target_arch = "wasm32")]
+    if app.hooks.browser_project_save_pending && !matches!(a, Answer::Cancel) {
+        app.ui.status = SAVE_IN_PROGRESS.into();
+        return;
+    }
     app.dialog = None;
     let Some((id, params)) = app.dialog_state.unsaved.command.take() else { return };
     #[cfg(target_arch = "wasm32")]
@@ -198,6 +227,27 @@ fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
         app.ui.status = "The project changed while Open was pending. Drop the files again.".into();
         return;
     }
+    let finish = move |app: &mut EffectcraftApp, ctx: &egui::Context| {
+        if id == "app.quit" {
+            app.dialog_state.unsaved.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((_, open)) = drop_open {
+            open(app);
+            return;
+        }
+        app.dialog_state.unsaved.answered = true;
+        let before = (app.session.path.clone(), app.session.revision);
+        if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
+            app.ui.status = e;
+        }
+        // Leave Home once something opened from it (not when its file dialog was cancelled).
+        if (app.session.path.clone(), app.session.revision) != before {
+            app.ui.start_screen = false;
+        }
+    };
     match a {
         Answer::Cancel => return,
         Answer::Save => {
@@ -206,31 +256,19 @@ fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
                 app.ui.status = e;
                 return;
             }
+            #[cfg(target_arch = "wasm32")]
+            if app.hooks.browser_project_save_pending {
+                let ctx = ctx.clone();
+                app.hooks.after_browser_project_save = Some(Box::new(move |app| finish(app, &ctx)));
+                return;
+            }
             if app.session.is_dirty() {
                 return;
             }
         }
         Answer::Discard => {}
     }
-    if id == "app.quit" {
-        app.dialog_state.unsaved.quitting = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        return;
-    }
-    #[cfg(target_arch = "wasm32")]
-    if let Some((_, open)) = drop_open {
-        open(app);
-        return;
-    }
-    app.dialog_state.unsaved.answered = true;
-    let before = (app.session.path.clone(), app.session.revision);
-    if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
-        app.ui.status = e;
-    }
-    // Leave Home once something opened from it (not when its file dialog was cancelled).
-    if (app.session.path.clone(), app.session.revision) != before {
-        app.ui.start_screen = false;
-    }
+    finish(app, ctx);
 }
 
 #[cfg(test)]

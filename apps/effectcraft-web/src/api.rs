@@ -48,6 +48,31 @@ fn from_js(v: &JsValue) -> Value {
 #[wasm_bindgen]
 pub fn request(method: String, params: JsValue) -> js_sys::Promise {
     let params = from_js(&params);
+    let command = params.get("command").and_then(Value::as_str).or_else(|| params.get("id").and_then(Value::as_str));
+    if method == "engine.execute" && let Some(command @ ("file.save" | "file.saveAs" | "file.incrementAndSave")) = command {
+        let command = command.to_owned();
+        let save_params = params.get("params").filter(|p| !p.is_null()).cloned().unwrap_or_else(|| json!({}));
+        return js_sys::Promise::new(&mut |resolve, reject| {
+            let command = command.clone();
+            let save_params = save_params.clone();
+            crate::post(move |app| {
+                let failed_to_start = reject.clone();
+                let reply = move |result: Result<Value, String>| match result {
+                    Ok(value) => { let _ = resolve.call1(&JsValue::NULL, &to_js(&value)); }
+                    Err(error) => { let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error)); }
+                };
+                let result = (|| {
+                    let spec = effectcraft_engine::find_command(&command).ok_or("Unknown project save command")?;
+                    effectcraft_engine::cmd::check_params(spec, &save_params).map_err(|e| e.to_string())?;
+                    app.session.check_gate(&command, &save_params)?;
+                    crate::project_save::submit(app, &command, save_params.get("path").and_then(Value::as_str), reply)
+                })();
+                if let Err(error) = result {
+                    let _ = failed_to_start.call1(&JsValue::NULL, &JsValue::from_str(&error));
+                }
+            });
+        });
+    }
     js_sys::Promise::new(&mut |resolve, reject| {
         let (req, rx) = ControlRequest::new(method.clone(), params.clone());
         let sent = TX.with(|t| t.borrow().as_ref().is_some_and(|tx| tx.send(req).is_ok()));
@@ -108,6 +133,10 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
     js_sys::Promise::new(&mut |resolve, reject| {
         let path = path.clone();
         crate::post(move |app| {
+            if app.hooks.browser_project_save_pending {
+                let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(effectcraft_ui_egui::panels::unsaved::SAVE_IN_PROGRESS));
+                return;
+            }
             if !crate::persist::durable() {
                 let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("This tab can't save to browser storage. Download the project instead."));
                 return;

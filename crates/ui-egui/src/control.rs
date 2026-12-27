@@ -357,6 +357,11 @@ fn execute_command(app: &mut EffectcraftApp, ctx: &egui::Context, method: &str, 
     if let Err(e) = check_script_render(app, id) {
         return err(e);
     }
+    #[cfg(target_arch = "wasm32")]
+    if let Err(error) = crate::panels::unsaved::check_pending_write(app, id) {
+        app.ui.status = error.clone();
+        return err(error);
+    }
     let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
     // Only this invocation opts in: CLI, lifecycle scripts and the inline console retain
     // their synchronous contract. Its host remembers the opt-in across successive renders.

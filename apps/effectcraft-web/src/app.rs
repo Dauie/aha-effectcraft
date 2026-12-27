@@ -22,6 +22,10 @@ extern "C" {
     fn hold_leave(unsaved: bool);
 }
 
+pub(crate) fn hold_for_project_save() {
+    hold_leave(true);
+}
+
 /// Work for the UI thread with access to the app (posted by async tasks: picked files…).
 type Action = Box<dyn FnOnce(&mut EffectcraftApp)>;
 
@@ -66,10 +70,14 @@ pub fn repaint() {
 /// Open a project or import media from table paths (picked or dropped files).
 pub(crate) fn open_or_import(app: &mut EffectcraftApp, paths: Vec<String>) {
     let (projects, media): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".ecproj"));
-    if let Some(p) = projects.last()
-        && let Err(e) = app.session.execute("file.open", json!({"path": p}))
-    {
-        app.ui.status = e.to_string();
+    if let Some(p) = projects.last() {
+        if let Err(error) = effectcraft_ui_egui::panels::unsaved::check_pending_write(app, "file.open") {
+            app.ui.status = error;
+            return;
+        }
+        if let Err(error) = app.session.execute("file.open", json!({"path": p})) {
+            app.ui.status = error.to_string();
+        }
     }
     import_paths(app, media);
 }
@@ -149,7 +157,8 @@ pub struct WebApp {
 
 impl WebApp {
     fn publish_leave_guard(&self) {
-        hold_leave(self.app.session.is_dirty() || self.app.session.is_rendering() || files::outputs_waiting() || persist::writing());
+        hold_leave(self.app.session.is_dirty() || self.app.hooks.browser_project_save_pending
+            || self.app.session.is_rendering() || files::outputs_waiting() || persist::writing());
     }
 }
 
@@ -285,6 +294,7 @@ fn install_hooks(app: &mut EffectcraftApp) {
     // Save a Copy) asks for the name, starting from the open project's (#2788): without asking,
     // Save As would replace the open project's file; Cancel cancels. A name that is already in
     // browser storage asks before replacing it, as the desktop's save dialogs do.
+    app.hooks.browser_project_save = Some(crate::project_save::start);
     app.hooks.pick_save = Some(Box::new(|name: &str| {
         let name = if name.is_empty() { "Untitled Project.ecproj" } else { name };
         if !std::path::Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("ecproj") || e.eq_ignore_ascii_case("ecprojx")) {

@@ -8,7 +8,7 @@
 // comp in the viewer (screenshot, viewer pixels), `render.frame` through `window.effectcraft`,
 // Render Queue GIF and PNG-sequence (.zip) exports (downloads), a background Render Queue job in
 // a Web Worker while the page stays responsive (event-loop gaps measured), audio (the
-// AudioContext starts on a user gesture; preview playback feeds it), File ▸ Save As (download),
+// AudioContext starts on a user gesture; preview playback feeds it), File ▸ Save As (picker receipt),
 // re-opening the saved project through `effectcraft.addFile`, persistence across a reload (the
 // session, imported media, settings, a project saved to browser storage, Open Recent) and an
 // offline reload through the service worker; M13.24: GPU frame workers, the storage manager and
@@ -20,6 +20,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { checkSaveCancel } from "./save-cancel.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -432,12 +433,51 @@ try {
   check(au.played > 0, "audio clock advancing");
   check(Math.max(...(pb.levelsDb || [-99])) > -20, `meters (${JSON.stringify(pb.levelsDb)})`);
 
-  // Save As → .ecproj download; reopen it.
-  await js(`effectcraft.execute("file.saveAs", {path: "/smoke.ecproj"})`);
-  const proj = await waitDownload((n) => n.endsWith(".ecproj"));
+  report.steps.saveCancel = await checkSaveCancel(js);
+
+  // Save As → confirmed .ecproj receipt, then ordinary Save to the same exact handle.
+  const proj = await js(`(async () => {
+    const original = Object.getOwnPropertyDescriptor(window, "showSaveFilePicker");
+    let picks = 0, closes = 0, bytes = 0, release;
+    const handle = {name: "smoke (1).ecproj", isSameEntry: async (file) => file === handle,
+      createWritable: async () => ({write: async (data) => {bytes = data.byteLength;}, close: async () => {
+        if (closes === 1) await new Promise((resolve) => {release = resolve;});
+        closes++;
+      }})};
+    Object.defineProperty(window, "showSaveFilePicker", {configurable: true, writable: true, value: async () => {picks++; return handle;}});
+    try {
+      const saved = await effectcraft.execute("file.saveAs", {path: "/smoke.ecproj"});
+      const clean = !(await effectcraft.execute("project.summary", {})).dirty;
+      const writing = effectcraft.execute("file.save", {});
+      for (let i = 0; i < 200 && !release; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!release) throw new Error("the retained handle was not written");
+      const leave = new Event("beforeunload", {cancelable: true});
+      window.dispatchEvent(leave);
+      const blocked = [];
+      for (const [command, params] of [["file.newProject", {}], ["file.open", {path: saved.path}], ["file.closeProject", {}]]) {
+        try { await effectcraft.execute(command, params); }
+        catch (e) { if (String(e) === "A project save is already in progress.") blocked.push(command); }
+      }
+      await effectcraft.execute("layer.newSolid", {name: "Edited during the write"});
+      release();
+      await writing;
+      const dirtyAfterWrite = (await effectcraft.execute("project.summary", {})).dirty;
+      await effectcraft.execute("file.save", {});
+      return {path: saved.path, picks, closes, bytes, clean, warned: leave.defaultPrevented, blocked, dirtyAfterWrite,
+        dirty: (await effectcraft.execute("project.summary", {})).dirty};
+    } finally {
+      release?.();
+      if (original) Object.defineProperty(window, "showSaveFilePicker", original);
+      else delete window.showSaveFilePicker;
+    }
+  })()`);
+  check(proj.path === "/smoke (1).ecproj" && proj.picks === 1 && proj.closes === 3 && proj.bytes > 0 && !proj.dirty,
+    `the same picked name is reused without a second picker: ${JSON.stringify(proj)}`);
+  check(proj.clean && proj.warned && proj.blocked.length === 3 && proj.dirtyAfterWrite,
+    `the pending write holds the clean project open and keeps later edits dirty: ${JSON.stringify(proj)}`);
   report.steps.save = proj;
   await js(`effectcraft.execute("file.newProject", {})`);
-  const opened = await js(`(async () => { const d = effectcraft.readFile("/smoke.ecproj"); const p = await effectcraft.addFile(new File([d], "smoke-copy.ecproj")); await new Promise(r => setTimeout(r, 800)); return {path: p, files: effectcraft.files()}; })()`);
+  const opened = await js(`(async () => { const d = effectcraft.readFile(${JSON.stringify(proj.path)}); const p = await effectcraft.addFile(new File([d], "smoke-copy.ecproj")); await new Promise(r => setTimeout(r, 800)); return {path: p, files: effectcraft.files()}; })()`);
   const comps = await js(`effectcraft.inspect().then(i => i.activeComp)`);
   if (!comps) throw new Error("reopened project has no active comp");
   report.steps.reopen = { ...opened, activeComp: comps };

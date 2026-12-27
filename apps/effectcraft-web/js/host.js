@@ -760,8 +760,7 @@ export function showDeviceLost(message, kept) {
   save.onclick = () =>
     self.effectcraft
       .execute("file.save", {})
-      .catch(() => self.effectcraft.execute("file.saveAs", { path: "/Untitled Project.ecproj" }))
-      .catch((e) => (text.textContent = `Saving failed: ${e?.message || e}`));
+      .catch((e) => (text.textContent = String(e?.message || e)));
   const reload = document.createElement("button");
   reload.textContent = "Reload";
   reload.onclick = async () => {

@@ -110,6 +110,24 @@ pub(crate) fn file_text(s: &Session, path: &str) -> Result<String> {
     if crate::xml_project::is_xml_path(path) { crate::xml_project::to_xml(&json).map_err(EngineError::Other) } else { Ok(json) }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl Session {
+    /// Serialize without claiming a save or changing the session's path.
+    pub fn browser_project_text(&self, path: &str) -> Result<String> {
+        file_text(self, path)
+    }
+
+    /// The browser file queue confirmed this exact project version.
+    pub fn browser_file_written(&mut self, path: String, revision: u64, project: std::sync::Arc<Project>) {
+        self.project_stamp = self.services.stamp(&path);
+        self.project_stamp_unverified = self.project_stamp.is_none();
+        self.note_project_path(&path);
+        self.path = Some(path);
+        self.saved_project = project;
+        self.saved_revision = revision;
+    }
+}
+
 fn save_to(s: &mut Session, path: &str) -> Result<Value> {
     let json = file_text(s, path)?;
     s.services.write_file(path, json.as_bytes()).map_err(|e| EngineError::Other(format!("cannot write {path}: {e}")))?;

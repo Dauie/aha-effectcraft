@@ -224,6 +224,14 @@ pub fn waits_on_dialog(result: &Value) -> bool {
 /// Execute a UI or engine command by id.
 pub fn invoke(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
     crate::control::check_script_render(app, id)?;
+    #[cfg(target_arch = "wasm32")]
+    crate::panels::unsaved::check_pending_write(app, id)?;
+    #[cfg(target_arch = "wasm32")]
+    if matches!(id, "file.save" | "file.saveAs" | "file.incrementAndSave") && let Some(save) = app.hooks.browser_project_save {
+        app.session.check_gate(id, &params)?;
+        save(app, id, params.get("path").and_then(Value::as_str))?;
+        return Ok(json!({"dialog": id}));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if id == crate::agents::SETTINGS_COMMAND {
         return agent_settings(app, &params);

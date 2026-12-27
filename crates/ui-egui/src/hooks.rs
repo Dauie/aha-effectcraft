@@ -57,6 +57,15 @@ pub struct Hooks {
     /// A browser drop held off the file table until the unsaved-changes prompt accepts Open.
     #[cfg(target_arch = "wasm32")]
     pub(crate) dropped_project: Option<(u64, Box<dyn FnOnce(&mut crate::EffectcraftApp)>)>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_project_save: Option<fn(&mut crate::EffectcraftApp, &str, Option<&str>) -> Result<(), String>>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_project_save_pending: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub after_browser_project_save: Option<Box<dyn FnOnce(&mut crate::EffectcraftApp)>>,
+    /// Filename for a subsequent Ctrl+S, kept verbatim for the queue's handle lookup.
+    #[cfg(target_arch = "wasm32")]
+    pub browser_project_save_name: Option<(u64, String)>,
     /// Opens the audio output for preview playback (the desktop app uses cpal).
     pub audio_device: Option<audio::AudioDeviceFactory>,
     /// Lists audio output devices (Settings ▸ Audio).
