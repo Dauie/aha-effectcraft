@@ -45,30 +45,33 @@ pub struct Keystrokes {
     /// For each of them, the character its key types on the Latin layout
     /// ([`RawInput::latin_layout_chars`]): shortcuts read it in the frame of the key.
     latin: VecDeque<Option<char>>,
-    /// What was handed over last, and after how many passes. While no further pass has run (a
-    /// hidden window), that input is still untaken and nothing may be added to it.
+    /// The last handoff, even when empty, and its pass number. A hidden window can call the hook
+    /// again without a pass running; keep new input queued without advancing pacing again.
     handed: Option<(u64, Vec<Event>)>,
-    /// Whether the last keystroke may open or move a text field.
-    opening: Opening,
-    /// The last keystroke may have closed the text field it went to, although egui leaves that the
-    /// keyboard until a frame has passed without it.
-    left_field: bool,
-    /// Frames without a keystroke since then.
-    idle: u8,
+    /// The latest step's possible focus transition; absent after two idle frames.
+    pacing: Option<Pacing>,
     /// What had the keyboard when the last frame began.
     focused: Option<Id>,
-    /// A key waits for a new field to be drawn once. Never twice in a row.
-    settling: bool,
-    /// The waiting keys arrived together with the last one handed over.
-    burst: bool,
     /// The last key handed over, while it is held down.
     held: Option<Key>,
 }
 
+/// Only timing hints, separate from the event queue, hidden-window replay and physical key state.
+#[derive(Clone, Copy)]
+struct Pacing {
+    opening: Opening,
+    /// egui may still report the editor that just closed until it has drawn another frame.
+    left_field: bool,
+    idle: u8,
+    /// The latest step delivered text, which may have just opened a field.
+    last_text: bool,
+    /// The latest action followed real text and may be handing its editor's focus onward.
+    text_handoff: bool,
+}
+
 /// Whether a keystroke may give the keyboard to another text field.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Opening {
-    #[default]
     No,
     /// If none has the keyboard in the next frame, one may be about to get it.
     UnlessField,
@@ -90,15 +93,6 @@ enum Step<'a> {
 }
 
 impl Step<'_> {
-    /// Whether it is for a text field that is about to open, even if it comes a frame later.
-    fn is_for_a_field(self) -> bool {
-        match self {
-            Self::Letter(_) | Self::Clipboard | Self::Act(Key::Enter | Key::Tab | Key::Backspace | Key::Delete) => true,
-            Self::Chord(_) => self.opening() == Opening::No,
-            Self::Act(_) | Self::Click => false,
-        }
-    }
-
     fn opening(self) -> Opening {
         match self {
             // On a canvas the space bar may open a search.
@@ -127,6 +121,15 @@ fn step(event: &Event) -> Option<Step<'_>> {
         Event::Copy | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => Some(Step::Clipboard),
         Event::PointerButton { pressed: true, .. } => Some(Step::Click),
         _ => None,
+    }
+}
+
+/// A text payload, not a modifier, release, or clipboard command without data. Space is also a
+/// canvas command; on its own it must not wait for another command's possible editor.
+fn text_payload(event: &Event) -> bool {
+    match event {
+        Event::Paste(_) | Event::PasteImage(_) => true,
+        _ => matches!(step(event), Some(Step::Letter(text)) if text != " "),
     }
 }
 
@@ -193,14 +196,28 @@ fn begin(events: &[Event], from: usize, at: usize) -> usize {
 }
 
 /// How many of `events` go into this frame, and the place of the last step among them.
-fn first_frame(events: &[Event], place: Place) -> (usize, Option<usize>) {
+fn first_frame(events: &[Event], place: Place, caret_click: bool) -> (usize, Option<usize>) {
     let mut last: Option<usize> = None;
+    let mut text_free = None;
     for (at, event) in events.iter().enumerate() {
         match (last, step(event)) {
-            (Some(l), Some(_)) if !together(events, l, at, place) => return (begin(events, l + 1, at), last),
-            (_, Some(_)) => last = Some(at),
+            (Some(l), Some(next)) => {
+                // A click and End can target the same caret in one native batch. Do not fold
+                // commits or shortcuts into a click, or change the pacing of a typing burst.
+                let click_and_end = caret_click
+                    && matches!((step(&events[l]), next),
+                        (Some(Step::Click), Step::Act(Key::End)) | (Some(Step::Act(Key::End)), Step::Click))
+                    && *text_free.get_or_insert_with(|| !events.iter().any(|event| matches!(step(event), Some(Step::Letter(_))) || text_payload(event)));
+                if !click_and_end && !together(events, l, at, place) {
+                    return (begin(events, l + 1, at), last);
+                }
+                if !click_and_end || next != Step::Click {
+                    last = Some(at);
+                }
+            }
+            (None, Some(_)) => last = Some(at),
             // Letting Shift go right after Shift+Tab must not make it Tab.
-            (Some(l), None) if matches!(event, Event::ModifiersChanged(_)) && !matches!(step(&events[l]), Some(Step::Letter(_))) => {
+            (Some(l), None) if matches!(event, Event::ModifiersChanged(_)) && !matches!(step(&events[l]), Some(Step::Letter(_) | Step::Click)) => {
                 return (at, last);
             }
             _ => {}
@@ -252,33 +269,60 @@ impl Keystrokes {
         }
         self.take(raw, 0);
         let waiting = self.waiting.make_contiguous();
-        let (mut count, mut last) = first_frame(waiting, place);
-        let opening = match self.opening {
-            Opening::No => false,
-            Opening::UnlessField => place == Place::Keys,
-            Opening::Always => true,
-        };
-        let opening = opening || (self.left_field && place == Place::Field && !new_field && self.idle == 0);
-        let was_settling = std::mem::take(&mut self.settling);
-        if let Some(first) = waiting.iter().position(|e| step(e).is_some())
+        let pacing = self.pacing;
+        let caret_click = place != Place::Entry && !pacing.is_some_and(|p| p.text_handoff);
+        let (mut count, mut last) = first_frame(waiting, place, caret_click);
+        if let Some(pacing) = pacing
+            && let Some(first) = waiting.iter().position(|e| step(e).is_some())
             && let Some(next) = step(&waiting[first])
             && !repeats(waiting, first, self.held)
         {
-            self.settling = new_field && !was_settling && matches!(next, Step::Act(_));
-            if self.settling || (opening && self.idle < FRAMES_TO_OPEN && (self.burst || next.is_for_a_field())) {
+            let opening = match pacing.opening {
+                Opening::No => false,
+                Opening::UnlessField => place == Place::Keys,
+                Opening::Always => true,
+            } || (pacing.left_field && place == Place::Field && !new_field && pacing.idle == 0);
+            // A paste can come attached to a chord (Ctrl+V); inspect everything belonging to
+            // this step, not just the key that announced it. A lone Space is not a backlog.
+            let text = waiting[first..count].iter().any(text_payload)
+                || (next == Step::Letter(" ") && waiting[count..].iter().any(text_payload));
+            let settling = new_field && pacing.last_text && pacing.idle == 0 && matches!(next, Step::Act(_));
+            if settling || (opening && (text || pacing.text_handoff)) {
                 (count, last) = (begin(waiting, 0, first), None);
             }
         }
         match last.and_then(|at| step(&waiting[at])) {
-            Some(step) => {
-                (self.opening, self.idle) = (step.opening(), 0);
-                self.left_field = match step {
-                    Step::Act(Key::Enter | Key::Tab) | Step::Click => matches!(place, Place::Field | Place::Entry),
-                    Step::Act(key) => place == Place::Entry && moves(key),
-                    _ => false,
+            Some(last_step) => {
+                let delivered = &waiting[..count];
+                let delivered_text = delivered.iter().any(|event| {
+                    text_payload(event) || (place != Place::Keys && step(event) == Some(Step::Letter(" ")))
+                });
+                // End does not erase the focus handoff from its same-frame click.
+                let opener = if last_step == Step::Act(Key::End) && delivered.iter().any(|event| step(event) == Some(Step::Click)) {
+                    Step::Click
+                } else {
+                    last_step
                 };
+                self.pacing = Some(Pacing {
+                    opening: opener.opening(),
+                    left_field: match opener {
+                        Step::Act(Key::Enter | Key::Tab) | Step::Click => matches!(place, Place::Field | Place::Entry),
+                        Step::Act(key) => place == Place::Entry && moves(key),
+                        _ => false,
+                    },
+                    idle: 0,
+                    last_text: delivered_text,
+                    text_handoff: !delivered_text && pacing.is_some_and(|p| p.last_text),
+                });
             }
-            None => self.idle = self.idle.saturating_add(1),
+            None => {
+                if let Some(pacing) = &mut self.pacing {
+                    pacing.idle += 1;
+                    if pacing.idle == FRAMES_TO_OPEN {
+                        self.pacing = None;
+                    }
+                }
+            }
         }
         for (event, latin) in self.waiting.drain(..count).zip(self.latin.drain(..count)) {
             if let Event::Key { key, physical_key, pressed, .. } = &event {
@@ -294,9 +338,8 @@ impl Keystrokes {
             }
             raw.events.push(event);
         }
-        self.burst = !self.waiting.is_empty();
-        self.handed = (!raw.events.is_empty()).then(|| (pass, raw.events.clone()));
-        self.burst
+        self.handed = Some((pass, raw.events.clone()));
+        !self.waiting.is_empty()
     }
 
     /// Moves the events of `raw` from `start` on to the waiting ones, each with its Latin character.
