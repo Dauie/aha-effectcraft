@@ -435,8 +435,19 @@ try {
 
   report.steps.saveCancel = await checkSaveCancel(js);
 
-  // Save As → confirmed .ecproj receipt, then ordinary Save to the same exact handle.
+  // Save As into an empty disk directory with a basename that browser storage already uses.
   const proj = await js(`(async () => {
+    const existing = "/smoke (1).ecproj";
+    await effectcraft.saveToBrowser(existing);
+    const a = effectcraft.readFile(existing);
+    const working = await effectcraft.addFile(new File([a], "smoke-working.ecproj"));
+    const b = await effectcraft.execute("project.summary", {});
+    if (b.path !== working || b.path === existing) throw new Error("did not open a distinct project");
+    await effectcraft.execute("layer.newSolid", {name: "Project B, not the stored original"});
+    const unaltered = () => {
+      const bytes = effectcraft.readFile(existing);
+      return bytes?.length === a.length && bytes.every((byte, i) => byte === a[i]);
+    };
     const original = Object.getOwnPropertyDescriptor(window, "showSaveFilePicker");
     let picks = 0, closes = 0, bytes = 0, release;
     const handle = {name: "smoke (1).ecproj", isSameEntry: async (file) => file === handle,
@@ -447,6 +458,7 @@ try {
     Object.defineProperty(window, "showSaveFilePicker", {configurable: true, writable: true, value: async () => {picks++; return handle;}});
     try {
       const saved = await effectcraft.execute("file.saveAs", {path: "/smoke.ecproj"});
+      const firstIntact = unaltered();
       const clean = !(await effectcraft.execute("project.summary", {})).dirty;
       const writing = effectcraft.execute("file.save", {});
       for (let i = 0; i < 200 && !release; i++) await new Promise((resolve) => setTimeout(resolve, 20));
@@ -460,10 +472,11 @@ try {
       }
       await effectcraft.execute("layer.newSolid", {name: "Edited during the write"});
       release();
-      await writing;
+      const second = await writing;
       const dirtyAfterWrite = (await effectcraft.execute("project.summary", {})).dirty;
-      await effectcraft.execute("file.save", {});
-      return {path: saved.path, picks, closes, bytes, clean, warned: leave.defaultPrevented, blocked, dirtyAfterWrite,
+      const third = await effectcraft.execute("file.save", {});
+      return {path: saved.path, name: saved.name, picks, closes, bytes, clean, warned: leave.defaultPrevented, blocked, dirtyAfterWrite,
+        firstIntact, stillIntact: unaltered(), sameMirror: second.path === saved.path && third.path === saved.path,
         dirty: (await effectcraft.execute("project.summary", {})).dirty};
     } finally {
       release?.();
@@ -471,8 +484,10 @@ try {
       else delete window.showSaveFilePicker;
     }
   })()`);
-  check(proj.path === "/smoke (1).ecproj" && proj.picks === 1 && proj.closes === 3 && proj.bytes > 0 && !proj.dirty,
+  check(proj.name === "smoke (1).ecproj" && proj.picks === 1 && proj.closes === 3 && proj.bytes > 0 && !proj.dirty,
     `the same picked name is reused without a second picker: ${JSON.stringify(proj)}`);
+  check(proj.path === "/smoke (1) (2).ecproj" && proj.sameMirror && proj.firstIntact && proj.stillIntact,
+    `disk Save As and repeat Save cannot overwrite an unrelated browser-stored project: ${JSON.stringify(proj)}`);
   check(proj.clean && proj.warned && proj.blocked.length === 3 && proj.dirtyAfterWrite,
     `the pending write holds the clean project open and keeps later edits dirty: ${JSON.stringify(proj)}`);
   report.steps.save = proj;

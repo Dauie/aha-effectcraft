@@ -66,6 +66,9 @@ pub struct Hooks {
     /// Filename for a subsequent Ctrl+S, kept verbatim for the queue's handle lookup.
     #[cfg(target_arch = "wasm32")]
     pub browser_project_save_name: Option<(u64, String)>,
+    /// Browser-storage copy belonging to that picked file and document, with its live store receipt.
+    #[cfg(target_arch = "wasm32")]
+    pub browser_project_save_mirror: Option<(String, u64)>,
     /// Opens the audio output for preview playback (the desktop app uses cpal).
     pub audio_device: Option<audio::AudioDeviceFactory>,
     /// Lists audio output devices (Settings ▸ Audio).

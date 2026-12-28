@@ -19,6 +19,7 @@ pub fn submit(app: &mut EffectcraftApp, command: &str, requested: Option<&str>, 
     let epoch = session.script_ui.project_epoch;
     let reusing = command == "file.save" && requested.is_none();
     let retained = app.hooks.browser_project_save_name.as_ref().filter(|(project, _)| *project == epoch);
+    let mirror = if reusing && retained.is_some() { app.hooks.browser_project_save_mirror.clone() } else { None };
     let name = if reusing && let Some((_, name)) = retained {
         name.clone()
     } else {
@@ -51,19 +52,24 @@ pub fn submit(app: &mut EffectcraftApp, command: &str, requested: Option<&str>, 
                 Outcome::File { name, suggested_name, displaced } => {
                     if !current && displaced == Some(app.session.script_ui.project_epoch) {
                         app.hooks.browser_project_save_name = None;
+                        app.hooks.browser_project_save_mirror = None;
                         app.session.mark_unsaved();
                     }
-                    let path = crate::files::path_for(&name);
                     let bytes = delivered.len();
-                    if current {
-                        crate::files::put(&path, delivered);
-                        app.session.browser_file_written(path.clone(), revision, snapshot);
-                        app.hooks.browser_project_save_name = Some((epoch, suggested_name.unwrap_or_else(|| name.clone())));
-                        app.session.toast(format!("Saved {name}"));
-                        crate::storage::request_after_edit();
-                        if !app.session.is_dirty() && let Some(after) = after { after(app); }
+                    if !current {
+                        reply(Ok(json!({"name": name, "bytes": bytes})));
+                        return;
                     }
-                    reply(Ok(json!({"path": path, "bytes": bytes})));
+                    let suggested_path = crate::files::path_for(&name);
+                    let own = mirror.as_ref().map(|(path, version)| (path.as_str(), *version));
+                    let (path, mirror_version) = crate::files::STORE.put_project_copy(&suggested_path, own, delivered);
+                    app.session.browser_file_written(path.clone(), revision, snapshot);
+                    app.hooks.browser_project_save_name = Some((epoch, suggested_name.unwrap_or_else(|| name.clone())));
+                    app.hooks.browser_project_save_mirror = Some((path.clone(), mirror_version));
+                    app.session.toast(format!("Saved {name}"));
+                    crate::storage::request_after_edit();
+                    if !app.session.is_dirty() && let Some(after) = after { after(app); }
+                    reply(Ok(json!({"path": path, "name": name, "bytes": bytes})));
                 }
                 Outcome::Downloaded(name) => {
                     if current { app.session.toast(format!("Downloaded {name}")); }

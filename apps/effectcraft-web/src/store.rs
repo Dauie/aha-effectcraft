@@ -269,6 +269,32 @@ impl Store {
         }
     }
 
+    /// Mirror a confirmed disk write without replacing a different browser-stored project.
+    /// Ownership is a receipt for a specific entry in this live Store, never a persisted epoch.
+    pub fn put_project_copy(&self, suggested: &str, owned: Option<(&str, u64)>, data: Arc<[u8]>) -> (String, u64) {
+        let now = self.now();
+        let mut mirror = self.lock();
+        let path = if let Some((path, version)) = owned
+            && mirror.get(&file_key(path)).is_some_and(|entry| entry.persist && entry.version == version)
+        {
+            path.to_string()
+        } else {
+            let (stem, ext) = suggested.rfind('.').map_or((suggested, ""), |dot| suggested.split_at(dot));
+            let mut path = suggested.to_string();
+            let mut n = 2;
+            while mirror.get(&file_key(&path)).is_some() {
+                path = format!("{stem} ({n}){ext}");
+                n += 1;
+            }
+            path
+        };
+        mirror.put(&file_key(&path), data, now, true);
+        let version = mirror.version;
+        drop(mirror);
+        self.changed();
+        (path, version)
+    }
+
     /// Size and content hash of the file under `path`. The hash is stored on the entry so a
     /// later key does not walk the bytes again.
     pub fn file_identity(&self, path: &str) -> Option<(u64, u64)> {
@@ -525,6 +551,24 @@ mod tests {
         let s = Arc::new(Store::default());
         let _ = s.clock.set(|| 1_000.0);
         s
+    }
+
+    #[test]
+    fn a_disk_project_save_never_replaces_an_unowned_browser_project() {
+        let s = store();
+        s.put_file("/Intro.ecproj", Arc::from([1]), true);
+        let (path, version) = s.put_project_copy("/Intro.ecproj", None, Arc::from([2]));
+        assert_eq!(path, "/Intro (2).ecproj");
+        assert_eq!(&*s.file("/Intro.ecproj").unwrap(), &[1]);
+        let (same, next) = s.put_project_copy("/Intro.ecproj", Some((&path, version)), Arc::from([3]));
+        assert_eq!(same, path);
+        assert_ne!(next, version);
+        assert_eq!(&*s.file(&path).unwrap(), &[3]);
+        s.put_file(&path, Arc::from([4]), true);
+        let (new, _) = s.put_project_copy("/Intro.ecproj", Some((&path, next)), Arc::from([5]));
+        assert_eq!(new, "/Intro (3).ecproj");
+        assert_eq!(&*s.file(&path).unwrap(), &[4]);
+        assert_eq!(&*s.file("/Intro.ecproj").unwrap(), &[1]);
     }
 
     #[test]
