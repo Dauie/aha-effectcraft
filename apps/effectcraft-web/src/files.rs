@@ -23,9 +23,6 @@ pub static STORE: LazyLock<Arc<Store>> = LazyLock::new(|| {
 });
 /// Render outputs written since the last [`flush_downloads`].
 static OUTPUTS: Mutex<Outputs> = Mutex::new(Outputs::new());
-/// Saves that write to browser storage only (no download): `api.saveToBrowser`.
-static QUIET: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
 /// Store a file in the table (persisted).
 pub fn put(path: &str, data: Arc<[u8]>) {
     STORE.put_file(path, data, true);
@@ -44,15 +41,6 @@ pub fn get_versioned(path: &str) -> Option<(Arc<[u8]>, u64)> {
 /// `(path, size)` of every file in the table.
 pub fn list() -> Vec<(String, usize)> {
     STORE.files().into_iter().map(|(p, n, _, _)| (p, n)).collect()
-}
-
-/// Suppress a download only around this synchronous storage-only save. A failure before
-/// writing must not turn a later ordinary Save into a quiet one.
-pub fn save_quietly<T>(path: &str, save: impl FnOnce() -> T) -> T {
-    QUIET.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_string());
-    let result = save();
-    QUIET.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|p| p != path);
-    result
 }
 
 /// A rendered file (from the page's exporter or a worker): kept in the table unpersisted and
@@ -112,7 +100,7 @@ pub fn download(name: &str, data: &[u8]) -> Result<(), JsValue> {
 }
 
 /// Engine file access (projects): reads from the table; writes go to the table (persisted) and
-/// download, except [`save_quietly`] saves.
+/// download. `saveToBrowser` uses the table directly and waits for its durable receipt.
 pub struct WebServices;
 
 impl Services for WebServices {
@@ -132,13 +120,7 @@ impl Services for WebServices {
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         put(path, data.into());
-        let quiet = {
-            let mut q = QUIET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let n = q.len();
-            q.retain(|p| p != path);
-            q.len() != n
-        };
-        if quiet || crate::is_worker() {
+        if crate::is_worker() {
             return Ok(());
         }
         download(file_name(path), data).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))?;
