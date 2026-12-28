@@ -20,7 +20,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkSaveCancel } from "./save-cancel.mjs";
+import { checkBrowserSaveReceipt, checkSaveCancel } from "./save-cancel.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -434,6 +434,7 @@ try {
   check(Math.max(...(pb.levelsDb || [-99])) > -20, `meters (${JSON.stringify(pb.levelsDb)})`);
 
   report.steps.saveCancel = await checkSaveCancel(js);
+  report.steps.browserSaveReceipt = await checkBrowserSaveReceipt(js);
 
   // Save As into an empty disk directory with a basename that browser storage already uses.
   const proj = await js(`(async () => {

@@ -389,6 +389,62 @@ fn double_click_enters_editing_and_selects_words() {
     assert_eq!(doc.justify, effectcraft_engine::keyframe::Justify::Right);
 }
 
+fn type_after_a_held_viewer_click(slow: bool) {
+    use effectcraft_ui_egui::state::Tool;
+
+    let mut h = harness(app());
+    h.state_mut().show_panel(PanelKind::Composition);
+    h.state_mut().ui.tool = Tool::Type;
+    h.run_steps(4);
+    let at = rect(&h, "viewer.comp").center();
+    let click = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(at), click(true)]);
+    h.run_steps(1);
+    h.run_steps(6);
+    h.input_mut().events.push(click(false));
+    h.run_steps(1);
+    if slow {
+        h.run_steps(4);
+    }
+    for (letter, key) in [("v", Key::V), ("e", Key::E), ("x", Key::X)] {
+        let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([Event::Text(letter.into()), event(true), event(false)]);
+        if slow {
+            h.run_steps(1);
+        }
+    }
+    h.run_steps(5);
+    let s = &h.state().session;
+    let comp = s.active_comp().expect("the Type click stayed in the active composition");
+    assert_eq!(comp.layers.len(), 1, "the click made one text layer");
+    let lid = comp.layers[0].id;
+    assert_eq!(layer_doc(s, lid).unwrap().text, "vex", "every first letter must reach Source Text");
+    assert_eq!(h.state().ui.tool, Tool::Type, "typing V in the editor cannot switch tools");
+
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().session.state.text_edit.is_none(), "Escape finishes editing the new layer");
+    assert_eq!(layer_doc(&h.state().session, lid).unwrap().text, "vex", "the committed Source Text retains the letters");
+    assert_eq!(h.state().ui.tool, Tool::Type);
+    h.input_mut().events.extend([
+        Event::Text("v".into()),
+        Event::Key { key: Key::V, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+        Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+    ]);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Selection, "V is the Selection Tool outside text editing");
+    assert_eq!(layer_doc(&h.state().session, lid).unwrap().text, "vex", "the tool shortcut does not edit the text");
+}
+
+#[test]
+fn browser_ordered_letters_after_a_held_viewer_type_click() {
+    type_after_a_held_viewer_click(false);
+}
+
+#[test]
+fn browser_ordered_viewer_type_slow_control() {
+    type_after_a_held_viewer_click(true);
+}
+
 #[test]
 fn type_tool_drag_makes_paragraph_text_with_box_handles() {
     let mut h = harness(app());
