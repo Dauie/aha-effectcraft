@@ -1,10 +1,9 @@
-//! Hands the keys of a slow frame over in steps, so that fast typing loses none.
+//! Hands the input of a slow frame over in order, giving typed text its own frame.
 //!
-//! A slow frame brings several keystrokes at once, but egui and most widgets look at a frame as a
-//! whole: a one-line field drops what follows Enter, and Tab is found only after the field has
-//! read every letter of the frame. So a frame may hold only keys that belong together: the
-//! letters before Enter, Tab, Escape or a shortcut, then that key, then what follows it. The rest
-//! waits here, in order, for the next frames. A frame with a single keystroke passes unchanged.
+//! A one-line field drops what follows Enter, and Tab is found only after the field has read the
+//! whole frame's text. Keep text and the editing keys around it in separate steps. Before typing
+//! starts and after a click ends it, commands and pointer events still share their original frame.
+//! Whatever follows a split waits in the same queue, including pointer releases.
 //!
 //! Use: keep one [`Keystrokes`] in the app and call [`Keystrokes::hand_over`] first in
 //! `raw_input_hook`. Written for the egui 0.37 forks of the suite; it needs nothing but egui.
@@ -50,6 +49,11 @@ pub struct Keystrokes {
     handed: Option<(u64, Vec<Event>)>,
     /// The latest step's possible focus transition; absent after two idle frames.
     pacing: Option<Pacing>,
+    /// A click or real idle passes end a typing burst, but the queue's own waits do not.
+    typing: bool,
+    /// A click or Tab may open a field. Keep a queued leading space with its text even if
+    /// no field takes focus before the bounded wait expires.
+    field_may_open: bool,
     /// What had the keyboard when the last frame began.
     focused: Option<Id>,
     /// The last key handed over, while it is held down.
@@ -69,8 +73,8 @@ struct Pacing {
     text_handoff: bool,
 }
 
-/// Whether a keystroke may give the keyboard to another text field.
-#[derive(Clone, Copy, PartialEq)]
+/// Whether a keystroke may give the keyboard to another text field, weakest to strongest.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Opening {
     No,
     /// If none has the keyboard in the next frame, one may be about to get it.
@@ -189,41 +193,55 @@ fn begin(events: &[Event], from: usize, at: usize) -> usize {
             start -= 1;
         }
     }
-    while start > from && matches!(events[start - 1], Event::ModifiersChanged(_)) {
+    let click = step(&events[at]) == Some(Step::Click);
+    while start > from && (matches!(events[start - 1], Event::ModifiersChanged(_)) || (click && matches!(events[start - 1], Event::PointerMoved(_)))) {
         start -= 1;
     }
     start
 }
 
-/// How many of `events` go into this frame, and the place of the last step among them.
-fn first_frame(events: &[Event], place: Place, caret_click: bool) -> (usize, Option<usize>) {
+/// How much of `events` this frame can take. Before typing (and from a click on), keep the
+/// original non-text run intact; during typing keep the editing steps separate.
+fn first_frame(events: &[Event], place: Place, mut typing: bool, mut field_may_open: bool) -> usize {
     let mut last: Option<usize> = None;
-    let mut text_free = None;
+    let mut leading_space = false;
     for (at, event) in events.iter().enumerate() {
-        match (last, step(event)) {
-            (Some(l), Some(next)) => {
-                // A click and End can target the same caret in one native batch. Do not fold
-                // commits or shortcuts into a click, or change the pacing of a typing burst.
-                let click_and_end = caret_click
-                    && matches!((step(&events[l]), next),
-                        (Some(Step::Click), Step::Act(Key::End)) | (Some(Step::Act(Key::End)), Step::Click))
-                    && *text_free.get_or_insert_with(|| !events.iter().any(|event| matches!(step(event), Some(Step::Letter(_))) || text_payload(event)));
-                if !click_and_end && !together(events, l, at, place) {
-                    return (begin(events, l + 1, at), last);
-                }
-                if !click_and_end || next != Step::Click {
-                    last = Some(at);
-                }
+        let Some(next) = step(event) else {
+            // Within typing, letting Shift go right after Shift+Tab must not make it Tab.
+            if typing && matches!(event, Event::ModifiersChanged(_)) && last.is_some_and(|l| !matches!(step(&events[l]), Some(Step::Letter(_) | Step::Click))) {
+                return at;
             }
-            (None, Some(_)) => last = Some(at),
-            // Letting Shift go right after Shift+Tab must not make it Tab.
-            (Some(l), None) if matches!(event, Event::ModifiersChanged(_)) && !matches!(step(&events[l]), Some(Step::Letter(_) | Step::Click)) => {
-                return (at, last);
-            }
-            _ => {}
+            continue;
+        };
+        // In Fields, Entry and Cells, a space is text. On the canvas it can open a search,
+        // unless a pending focus change will take this leading space and the letters after it.
+        let space = next == Step::Letter(" ");
+        if space && place == Place::Keys && field_may_open && last.is_none_or(|l| step(&events[l]) != Some(Step::Letter(" "))) {
+            leading_space = events[at + 1..]
+                .iter()
+                .find(|event| step(event).is_some_and(|s| s != Step::Letter(" ")))
+                .is_some_and(text_payload);
         }
+        // In the ordinary handoff a paste payload may belong to the preceding Ctrl+V or Shift+Insert.
+        let paste_key = next == Step::Chord(Key::V)
+            || matches!(event, Event::Key { key: Key::Insert, pressed: true, modifiers, .. } if modifiers.shift);
+        let attached_paste = paste_key
+            && events[at + 1..].iter().find(|event| step(event).is_some()).is_some_and(|event| matches!(event, Event::Paste(_) | Event::PasteImage(_)));
+        let text = text_payload(event) || (space && (place != Place::Keys || leading_space)) || attached_paste;
+        if let Some(l) = last {
+            let text_place = if leading_space { Place::Field } else { place };
+            let boundary = if typing { next == Step::Click || !together(events, l, at, text_place) } else { text };
+            if boundary {
+                return begin(events, l + 1, at);
+            }
+        }
+        last = Some(at);
+        if matches!(next, Step::Click | Step::Act(Key::Tab)) {
+            field_may_open = true;
+        }
+        typing = next != Step::Click && (typing || text);
     }
-    (events.len(), last)
+    events.len()
 }
 
 /// Whether the step at `at` is `held`, a key that is still down, once more.
@@ -270,8 +288,7 @@ impl Keystrokes {
         self.take(raw, 0);
         let waiting = self.waiting.make_contiguous();
         let pacing = self.pacing;
-        let caret_click = place != Place::Entry && !pacing.is_some_and(|p| p.text_handoff);
-        let (mut count, mut last) = first_frame(waiting, place, caret_click);
+        let mut count = first_frame(waiting, place, self.typing, self.field_may_open);
         if let Some(pacing) = pacing
             && let Some(first) = waiting.iter().position(|e| step(e).is_some())
             && let Some(next) = step(&waiting[first])
@@ -288,47 +305,47 @@ impl Keystrokes {
                 || (next == Step::Letter(" ") && waiting[count..].iter().any(text_payload));
             let settling = new_field && pacing.last_text && pacing.idle == 0 && matches!(next, Step::Act(_));
             if settling || (opening && (text || pacing.text_handoff)) {
-                (count, last) = (begin(waiting, 0, first), None);
+                count = begin(waiting, 0, first);
             }
         }
         let delivered = &waiting[..count];
-        // An editor can open on release, after drag passes have spent the press's wait.
-        // Renew that bounded wait without making release a split point or overriding another step.
-        let released = || {
-            !matches!(place, Place::Field | Place::Entry)
-                && delivered.iter().any(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. }))
-        };
-        let last_step = last.and_then(|at| step(&waiting[at])).or_else(|| released().then_some(Step::Click));
-        match last_step {
-            Some(last_step) => {
-                let delivered_text = delivered.iter().any(|event| {
-                    text_payload(event) || (place != Place::Keys && step(event) == Some(Step::Letter(" ")))
-                });
-                // End does not erase the focus handoff from its same-frame click.
-                let opener = if last_step == Step::Act(Key::End) && delivered.iter().any(|event| step(event) == Some(Step::Click)) {
-                    Step::Click
-                } else {
-                    last_step
+        // A release can open an editor after the press's own wait expired. It contributes
+        // to the focus handoff without becoming a split point.
+        let released = !matches!(place, Place::Field | Place::Entry)
+            && delivered.iter().any(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. }));
+        let mut steps = delivered.iter().filter_map(step).chain(released.then_some(Step::Click)).peekable();
+        if steps.peek().is_some() {
+            let (mut opening, mut left_field, mut clicked, mut field_may_open) = (Opening::No, false, false, false);
+            for step in steps {
+                opening = opening.max(step.opening());
+                left_field |= match step {
+                    Step::Act(Key::Enter | Key::Tab) | Step::Click => matches!(place, Place::Field | Place::Entry),
+                    Step::Act(key) => place == Place::Entry && moves(key),
+                    _ => false,
                 };
-                self.pacing = Some(Pacing {
-                    opening: opener.opening(),
-                    left_field: match opener {
-                        Step::Act(Key::Enter | Key::Tab) | Step::Click => matches!(place, Place::Field | Place::Entry),
-                        Step::Act(key) => place == Place::Entry && moves(key),
-                        _ => false,
-                    },
-                    idle: 0,
-                    last_text: delivered_text,
-                    text_handoff: !delivered_text && pacing.is_some_and(|p| p.last_text),
-                });
+                clicked |= step == Step::Click;
+                field_may_open |= matches!(step, Step::Click | Step::Act(Key::Tab));
             }
-            None => {
-                if let Some(pacing) = &mut self.pacing {
-                    pacing.idle += 1;
-                    if pacing.idle == FRAMES_TO_OPEN {
-                        self.pacing = None;
-                    }
+            let delivered_text = delivered.iter().any(|event| text_payload(event) || (place != Place::Keys && step(event) == Some(Step::Letter(" "))));
+            self.pacing = Some(Pacing {
+                opening,
+                left_field,
+                idle: 0,
+                last_text: delivered_text,
+                text_handoff: !clicked && !delivered_text && pacing.is_some_and(|p| p.last_text),
+            });
+            self.typing = delivered_text || (!clicked && self.typing);
+            self.field_may_open = field_may_open;
+        } else {
+            if let Some(pacing) = &mut self.pacing {
+                pacing.idle += 1;
+                if pacing.idle == FRAMES_TO_OPEN {
+                    self.pacing = None;
                 }
+            }
+            if self.pacing.is_none() && count == waiting.len() {
+                self.typing = false;
+                self.field_may_open = false;
             }
         }
         for (event, latin) in self.waiting.drain(..count).zip(self.latin.drain(..count)) {
@@ -389,6 +406,35 @@ impl Keystrokes {
         }
         let release = |(key, physical_key)| Event::Key { key, physical_key, pressed: false, repeat: false, modifiers: *now };
         down.into_iter().map(release).collect()
+    }
+
+    /// A browser's clipboard callback must deliver its event in this frame. Keep the queued prefix
+    /// in front of the new input, without using the normal focus/typing pacing for this frame.
+    pub fn hand_over_clipboard(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
+        if raw.viewport_id != ViewportId::ROOT {
+            return;
+        }
+        let pass = ctx.cumulative_pass_nr();
+        let given_back = self.handed.as_ref().filter(|(at, handed)| *at == pass && raw.events.starts_with(handed)).map_or(0, |(_, handed)| handed.len());
+        self.take(raw, given_back);
+        for (event, latin) in self.waiting.drain(..).zip(self.latin.drain(..)) {
+            if let Event::Key { key, physical_key, pressed, .. } = &event {
+                if *pressed {
+                    self.held = Some(*key);
+                } else if self.held == Some(*key) {
+                    self.held = None;
+                }
+                raw.latin_layout_chars.extend(physical_key.zip(latin).filter(|_| *pressed));
+            } else if event == Event::WindowFocused(false) {
+                self.held = None;
+            }
+            raw.events.push(event);
+        }
+        self.focused = ctx.memory(|m| m.focused());
+        self.pacing = None;
+        self.typing = false;
+        self.field_may_open = false;
+        self.handed = Some((pass, raw.events.clone()));
     }
 }
 

@@ -206,8 +206,11 @@ impl eframe::App for EffectcraftApp {
         self.before_input(ctx);
         raw_input.events.append(&mut self.forwarded.events);
         raw_input.dropped_files.append(&mut self.forwarded.files);
-        // Queued synthetic input comes in frames of its own (`feed_synthetic`).
-        if !self.synthetic_in_flight {
+        if raw_input.events.iter().any(|event| matches!(event, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_))) {
+            // The browser clipboard callback owns this batch; it must not wait behind typing.
+            self.keystrokes.hand_over_clipboard(ctx, raw_input);
+        } else if !self.synthetic_in_flight {
+            // Queued synthetic input comes in frames of its own (`feed_synthetic`).
             let place = if crate::panels::viewer_text::has_keyboard(self, ctx) { keystrokes::Place::Field } else { keystrokes::Place::of(ctx) };
             self.keystrokes.hand_over(ctx, raw_input, place);
         }
