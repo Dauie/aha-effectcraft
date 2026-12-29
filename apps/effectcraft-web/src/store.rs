@@ -432,7 +432,7 @@ fn unused_file_path(mirror: &Mirror, suggested: &str) -> String {
 
 fn sequence_parts(key: &str) -> Option<(&str, &str)> {
     let (stem, ext) = key.rsplit_once('.')?;
-    let (prefix, _) = effectcraft_project::sequence::split_frame_number(stem)?;
+    let (prefix, _) = effectcraft_engine::project::sequence::split_frame_number(stem)?;
     Some((prefix, ext))
 }
 
