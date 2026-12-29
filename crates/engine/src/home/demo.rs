@@ -392,11 +392,12 @@ pub fn demo_project() -> Project {
     anim(&mut line, "transform/scale", keys_out(&[(1.1, Value::Vec3([0.0, 100.0, 100.0])), (2.2, Value::Vec3([100.0, 100.0, 100.0]))]));
 
     // Title with a per-character rise + fade animator.
+    let wordmark = "AHA PARALLAX";
     let mut title = text_layer(
         &mut p,
         &comp,
-        "EFFECTCRAFT",
-        TextDoc { text: "EFFECTCRAFT".into(), size: 148.0, style: "Bold".into(), tracking: 120.0, justify: Justify::Center, ..Default::default() },
+        wordmark,
+        TextDoc { text: wordmark.into(), size: 132.0, style: "Bold".into(), tracking: 84.0, justify: Justify::Center, ..Default::default() },
         [960.0, 560.0],
     );
     let mut next = p.next_id;
