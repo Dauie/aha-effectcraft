@@ -44,6 +44,26 @@ impl Exporter for FileExporter {
         effectcraft_engine::render::passes::block_on(self.export_async(job, progress))
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn preview_bytes(&self, job: &ExportJob) -> Result<(ExportResult, Vec<u8>), String> {
+        // Use a private sink for this one audio output. No file reaches the queue's normal sink.
+        let finished = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = finished.clone();
+        let encoder = FileExporter {
+            sink: Some(Arc::new(move |path: &str, bytes: Vec<u8>| {
+                captured.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((path.to_owned(), bytes));
+            })),
+        };
+        let report = encoder.export(job, &mut |_, _| true)?;
+        let bytes = finished
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .find_map(|(path, bytes)| (path == report.path).then_some(bytes))
+            .ok_or("The preview encoder returned no audio file")?;
+        Ok((report, bytes))
+    }
+
     fn export_async<'a>(
         &'a self,
         job: &'a ExportJob<'a>,

@@ -9,6 +9,9 @@ pub fn pcraft_too_large() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, "PhotoCraft bundle exceeds the 512 MiB input limit")
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) const DOWNLOAD_UNCONFIRMED: &str = "The download has started. Aha Parallax can't check whether it was kept.";
+
 /// Host services (file access) injected by the frontend.
 pub trait Services: Send + Sync {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
@@ -44,6 +47,11 @@ pub trait Services: Send + Sync {
     #[cfg(target_arch = "wasm32")]
     fn download_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser download is available"))
+    }
+    /// Find the actual memory-table file for a browser post-render action.
+    #[cfg(target_arch = "wasm32")]
+    fn post_render_source(&self, path: &str, _sequence: bool) -> Result<String, String> {
+        Ok(path.to_string())
     }
     /// Whether a file exists (the background footage check after open).
     fn exists(&self, path: &str) -> bool {

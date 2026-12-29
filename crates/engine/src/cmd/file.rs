@@ -133,7 +133,7 @@ impl Session {
 fn save_to(s: &mut Session, path: &str) -> Result<Value> {
     let text = file_text(s, path)?;
     s.services.download_file(path, text.as_bytes()).map_err(|e| EngineError::Other(format!("cannot download {path}: {e}")))?;
-    s.toast("The download has started. Aha Parallax can't check whether it was kept.");
+    s.toast(crate::services::DOWNLOAD_UNCONFIRMED);
     Ok(json!({"downloaded": path, "bytes": text.len()}))
 }
 

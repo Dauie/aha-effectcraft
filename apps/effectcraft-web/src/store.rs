@@ -61,6 +61,8 @@ pub struct Pending {
 #[derive(Default)]
 pub struct Mirror {
     entries: BTreeMap<String, Entry>,
+    /// Colliding render output: original file key → renamed live copy and its receipt.
+    render_copies: BTreeMap<String, (String, u64)>,
     /// Keys changed since the last [`Mirror::take_pending`], in first-change order.
     dirty: Vec<String>,
     /// The last [`Entry::version`] given.
@@ -269,6 +271,42 @@ impl Store {
         }
     }
 
+    /// Keep the render available for the post-render action, without demoting a stored file
+    /// to a transient entry. Downloads still use the render's requested name.
+    pub fn put_render_output(&self, path: &str, data: Arc<[u8]>) {
+        let key = file_key(path);
+        let mut mirror = self.lock();
+        if mirror.get(&key).is_some_and(|entry| entry.persist) {
+            let copy = unused_file_path(&mirror, path);
+            mirror.put(&file_key(&copy), data, self.now(), false);
+            let version = mirror.version;
+            mirror.render_copies.insert(key, (copy, version));
+        } else {
+            mirror.render_copies.remove(&key);
+            mirror.put(&key, data, self.now(), false);
+        }
+    }
+
+    /// Resolve the output actually rendered, never substitute the older contents of a stored
+    /// file. A sequence with a name collision still downloads, but importing it from mixed
+    /// table paths could bring in old frames and must be skipped.
+    pub fn post_render_source(&self, path: &str, sequence: bool) -> Result<String, String> {
+        let key = file_key(path);
+        let mirror = self.lock();
+        if sequence && same_render_sequence_has_stored_file(&mirror, &key) {
+            return Err(format!("{path}: the render was offered for download, but the sequence can't be imported over stored frames."));
+        }
+        if let Some((copy, version)) = mirror.render_copies.get(&key)
+            && mirror.get(&file_key(copy)).is_some_and(|entry| !entry.persist && entry.version == *version)
+        {
+            return Ok(copy.clone());
+        }
+        if mirror.render_copies.contains_key(&key) || mirror.get(&key).is_some_and(|entry| entry.persist) {
+            return Err(format!("{path}: the render was offered for download, but its browser copy is unavailable for import."));
+        }
+        Ok(path.to_string())
+    }
+
     /// Mirror a confirmed disk write without replacing a different browser-stored project.
     /// Ownership is a receipt for a specific entry in this live Store, never a persisted epoch.
     pub fn put_project_copy(&self, suggested: &str, owned: Option<(&str, u64)>, data: Arc<[u8]>) -> (String, u64) {
@@ -279,14 +317,7 @@ impl Store {
         {
             path.to_string()
         } else {
-            let (stem, ext) = suggested.rfind('.').map_or((suggested, ""), |dot| suggested.split_at(dot));
-            let mut path = suggested.to_string();
-            let mut n = 2;
-            while mirror.get(&file_key(&path)).is_some() {
-                path = format!("{stem} ({n}){ext}");
-                n += 1;
-            }
-            path
+            unused_file_path(&mirror, suggested)
         };
         mirror.put(&file_key(&path), data, now, true);
         let version = mirror.version;
@@ -386,6 +417,30 @@ impl Store {
         }
         (count, bytes)
     }
+}
+
+fn unused_file_path(mirror: &Mirror, suggested: &str) -> String {
+    let (stem, ext) = suggested.rfind('.').map_or((suggested, ""), |dot| suggested.split_at(dot));
+    let mut path = suggested.to_string();
+    let mut n = 2;
+    while mirror.get(&file_key(&path)).is_some() {
+        path = format!("{stem} ({n}){ext}");
+        n += 1;
+    }
+    path
+}
+
+fn sequence_parts(key: &str) -> Option<(&str, &str)> {
+    let (stem, ext) = key.rsplit_once('.')?;
+    let (prefix, _) = effectcraft_project::sequence::split_frame_number(stem)?;
+    Some((prefix, ext))
+}
+
+fn same_render_sequence_has_stored_file(mirror: &Mirror, key: &str) -> bool {
+    let Some((prefix, ext)) = sequence_parts(key) else { return mirror.render_copies.contains_key(key) };
+    let same_run = |candidate: &str| sequence_parts(candidate).is_some_and(|(p, e)| p == prefix && ext.eq_ignore_ascii_case(e));
+    mirror.entries.range(prefix.to_string()..).take_while(|(key, _)| key.starts_with(prefix)).any(|(key, entry)| entry.persist && same_run(key))
+        || mirror.render_copies.keys().any(|key| same_run(key))
 }
 
 /// What a stored file is (Settings ▸ Disk ▸ Browser Storage).
@@ -617,6 +672,28 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].0, "shot.png");
         assert!(Arc::ptr_eq(&out[0].1, &rendered), "the download keeps the rendered bytes without copying them");
+    }
+
+    #[test]
+    fn a_render_collision_never_deletes_storage_or_imports_the_older_file() {
+        let s = store();
+        s.put_file("/Clip.wav", Arc::from(&b"stored"[..]), true);
+        s.put_file("/Clip (2).wav", Arc::from(&b"another"[..]), true);
+        s.lock().take_pending();
+        s.put_render_output("Clip.wav", Arc::from(&b"render"[..]));
+        let actual = s.post_render_source("/Clip.wav", false).unwrap();
+        assert_eq!(actual, "Clip (3).wav");
+        assert_eq!(&*s.file(&actual).unwrap(), b"render");
+        assert_eq!(&*s.file("/Clip.wav").unwrap(), b"stored");
+        assert!(s.lock().take_pending().is_empty(), "a transient output must not queue a delete");
+        s.put_file(&actual, Arc::from(&b"imported later"[..]), true);
+        assert!(s.post_render_source("/Clip.wav", false).is_err(), "the render's copy receipt can't authorize different bytes");
+
+        s.put_file("/Frames_0002.png", Arc::from(&b"old frame"[..]), true);
+        s.put_render_output("/Frames_0001.png", Arc::from(&b"first frame"[..]));
+        s.put_render_output("/Frames_0002.png", Arc::from(&b"next frame"[..]));
+        assert!(s.post_render_source("/Frames_0001.png", true).is_err(), "don't import a sequence containing a stored frame");
+        assert_eq!(&*s.file("/Frames_0002.png").unwrap(), b"old frame");
     }
 
     #[test]

@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkBrowserSaveReceipt, checkSaveCancel } from "./save-cancel.mjs";
 import { checkMediaBrowserProjectCollisions, checkProjectIntake, checkProjectTemplateControls } from "./project-intake.mjs";
-import { checkBrowserCommands } from "./browser-commands.mjs";
+import { checkBrowserCommands, checkRenderOutputCollisions } from "./browser-commands.mjs";
 import { checkJointSave } from "./joint-save.mjs";
 
 const arg = (k, d) => {
@@ -470,16 +470,25 @@ try {
       const leave = new Event("beforeunload", {cancelable: true});
       window.dispatchEvent(leave);
       const blocked = [];
-      for (const [command, params] of [["file.newProject", {}], ["file.open", {path: saved.path}], ["file.closeProject", {}]]) {
+      for (const [command, params] of [["file.newProject", {}], ["file.open", {path: saved.path}]]) {
         try { await effectcraft.execute(command, params); }
         catch (e) { if (String(e) === "A project save is already in progress.") blocked.push(command); }
       }
+      const closeWaited = (await effectcraft.execute("file.closeProject", {})).waitingForSave;
       await effectcraft.execute("layer.newSolid", {name: "Edited during the write"});
       release();
       const second = await writing;
       const dirtyAfterWrite = (await effectcraft.execute("project.summary", {})).dirty;
+      const cancel = "dialog.unsaved.cancel";
+      let asked = false;
+      for (let i = 0; i < 150 && !asked; i++) {
+        asked = (await effectcraft.request("ui.elements", {prefix: cancel})).some(e => e.id === cancel);
+        if (!asked) await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      if (!asked) throw new Error("waiting Close did not ask after a newer edit");
+      await effectcraft.request("ui.click", {id: cancel});
       const third = await effectcraft.execute("file.save", {});
-      return {path: saved.path, name: saved.name, picks, closes, bytes, clean, warned: leave.defaultPrevented, blocked, dirtyAfterWrite,
+      return {path: saved.path, name: saved.name, picks, closes, bytes, clean, warned: leave.defaultPrevented, blocked, closeWaited, dirtyAfterWrite,
         firstIntact, stillIntact: unaltered(), sameMirror: second.path === saved.path && third.path === saved.path,
         dirty: (await effectcraft.execute("project.summary", {})).dirty};
     } finally {
@@ -492,7 +501,7 @@ try {
     `the same picked name is reused without a second picker: ${JSON.stringify(proj)}`);
   check(proj.path === "/smoke (1) (2).ecproj" && proj.sameMirror && proj.firstIntact && proj.stillIntact,
     `disk Save As and repeat Save cannot overwrite an unrelated browser-stored project: ${JSON.stringify(proj)}`);
-  check(proj.clean && proj.warned && proj.blocked.length === 3 && proj.dirtyAfterWrite,
+  check(proj.clean && proj.warned && proj.blocked.length === 2 && proj.closeWaited && proj.dirtyAfterWrite,
     `the pending write holds the clean project open and keeps later edits dirty: ${JSON.stringify(proj)}`);
   report.steps.save = proj;
   await js(`effectcraft.execute("file.newProject", {})`);
@@ -547,6 +556,7 @@ try {
   })()`);
   check(stored.after.writes >= stored.writesBefore + diskTimes.length, `frames written to the disk cache: ${JSON.stringify(stored)}`);
   check(stored.after.layers > 0 && stored.after.layerWrites > 0, `layer buffers written to the disk cache: ${JSON.stringify(stored.after)}`);
+  report.steps.renderOutputCollisions = await checkRenderOutputCollisions(js);
   await sleep(1500); // the session snapshot is taken at most every second
   await js("effectcraft.flush()");
   const before = await js("effectcraft.listStored()");
@@ -564,6 +574,18 @@ try {
   check(info2.restored, "session restored after reload");
   check(layers.includes("Persisted Solid") && layers.includes("Unsaved Solid"), `layers after reload: ${layers}`);
   check(paths.includes("/tone.wav") && paths.includes("/persist-test.ecproj"), `stored files: ${paths}`);
+  const originals = await js(`(() => {
+    const original = effectcraft.readFile('/tone.wav');
+    return ${JSON.stringify(report.steps.renderOutputCollisions.names)}.every(name => {
+      const bytes = effectcraft.readFile('/' + name);
+      return bytes?.length === original.length && bytes.every((byte, i) => byte === original[i]);
+    });
+  })()`);
+  check(originals, 'preview and queue downloads must leave the original clips intact after flush and reload');
+  const queuedDownload = await waitDownload(name => name === "Queued Collision.wav");
+  const queuedBytes = readFileSync(join(downloads, queuedDownload.name));
+  check(queuedBytes.length > 44 && queuedBytes.subarray(0, 4).toString() === "RIFF", "the queue's original-name download is intact after reload");
+  report.steps.renderOutputCollisions.queuedDownload = queuedDownload;
   check(recentItems === 7, `setting after reload: ${recentItems}`);
   check(rec.recentProjects[0] === "/persist-test.ecproj", `recent projects: ${rec.recentProjects}`);
   // The disk cache survived the reload: the same frames come from it, not from a render.
@@ -608,7 +630,11 @@ try {
   const afterClear = await js(`effectcraft.execute("cache.diskStats", {})`);
   dcr.cleared = { cleared, afterClear };
   check(cleared.entries >= diskTimes.length && afterClear.entries === 0, `storage.clear diskCache: ${JSON.stringify(dcr.cleared)}`);
-  await js(`effectcraft.execute("file.openRecent", {index: 0})`);
+  const recentOpen = await js(`effectcraft.execute("file.openRecent", {index: 0})`);
+  check(recentOpen.dialog === "unsavedChanges", "page Open Recent asks about the restored unsaved edits");
+  await until(`effectcraft.request("ui.elements", {prefix: "dialog.unsaved.dontSave"}).then(rows => rows.some(row => row.id === "dialog.unsaved.dontSave"))`);
+  await js(`effectcraft.request("ui.click", {id: "dialog.unsaved.dontSave"})`);
+  await until(`effectcraft.execute("project.summary").then(project => !project.dirty)`);
   const reopened = await js(`effectcraft.execute("comp.info", {}).then(c => c.layers.map(l => l.name))`);
   check(reopened.includes("Persisted Solid") && !reopened.includes("Unsaved Solid"), `Open Recent: ${reopened}`);
   // The imported tone is still in the project and decodes from storage after the reload.

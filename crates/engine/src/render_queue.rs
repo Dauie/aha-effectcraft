@@ -120,6 +120,11 @@ pub trait Exporter: Send + Sync {
     /// a cancelled export removes the files it opened for that output and returns `Err("cancelled")`.
     /// Completed earlier queue items and unrelated files must be preserved.
     fn export(&self, job: &ExportJob, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<ExportResult, String>;
+    /// Encode a single browser preview without writing to the regular render sink.
+    #[cfg(target_arch = "wasm32")]
+    fn preview_bytes(&self, _job: &ExportJob) -> Result<(ExportResult, Vec<u8>), String> {
+        Err("Browser preview downloads are not available from this exporter".into())
+    }
     /// [`Exporter::export`] as a future: renders whose GPU readbacks are deferred (a browser
     /// job worker's WebGPU device) await the device between a frame's passes. The default runs
     /// the blocking export.
@@ -947,6 +952,10 @@ impl Session {
         if item.post_render.is_none() {
             return Ok(None);
         }
+        #[cfg(target_arch = "wasm32")]
+        let actual = self.services.post_render_source(path, OutputFormat::from_path(path).is_some_and(OutputFormat::is_sequence))?;
+        #[cfg(target_arch = "wasm32")]
+        let path = actual.as_str();
         // A rendered image sequence's first file brings the sequence.
         let footage = self.probe_footage(path)?;
         if item.post_render == PostRenderAction::SetProxy {

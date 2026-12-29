@@ -46,7 +46,7 @@ pub fn list() -> Vec<(String, usize)> {
 /// A rendered file (from the page's exporter or a worker): kept in the table unpersisted and
 /// downloaded at the next [`flush_downloads`].
 pub fn add_output(path: &str, data: Arc<[u8]>) {
-    STORE.put_file(path, data.clone(), false);
+    STORE.put_render_output(path, data.clone());
     OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(path, data);
 }
 
@@ -132,6 +132,9 @@ impl Services for WebServices {
     }
     fn download_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         download(file_name(path), data).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))
+    }
+    fn post_render_source(&self, path: &str, sequence: bool) -> Result<String, String> {
+        STORE.post_render_source(path, sequence)
     }
     fn store_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         put(path, data.into());

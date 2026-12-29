@@ -73,6 +73,13 @@ export async function checkJointSave(js) {
       const second = run('file.saveAs', {path: '/Joint Second.ecproj'}).then(value => ({value}), error => ({error: String(error)}));
       await summary();
       assert(picks === 1 && warning(), 'second request queues while the first is writing');
+      for (const route of [run, menu]) {
+        for (const id of ['file.newProject', 'file.open', 'file.openDemoProject', 'file.revert']) {
+          const problem = await refused(route(id));
+          assert(problem.includes('save is already in progress'), id + ' must refuse during a write: ' + problem);
+        }
+      }
+      assert(openPicker === undefined && !(await button(discard)), 'a busy command opened a picker or a question');
       refuseGesture = true;
       writing.finish();
       const firstResult = await first;

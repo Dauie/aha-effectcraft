@@ -1040,8 +1040,19 @@ fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
         gpu_frames: s.prefs.memory.gpu_frames(),
         cache_budget: Some(s.export_cache_budget()),
     };
-    let r = exporter.export(&job, &mut |_, _| true).map_err(EngineError::Other)?;
-    s.toast(format!("Saved preview to {}", r.path));
+    #[cfg(target_arch = "wasm32")]
+    let r = {
+        let (r, bytes) = exporter.preview_bytes(&job).map_err(EngineError::Other)?;
+        s.services.download_file(&r.path, &bytes).map_err(|e| EngineError::Other(format!("cannot download {}: {e}", r.path)))?;
+        s.toast(crate::services::DOWNLOAD_UNCONFIRMED);
+        r
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let r = {
+        let r = exporter.export(&job, &mut |_, _| true).map_err(EngineError::Other)?;
+        s.toast(format!("Saved preview to {}", r.path));
+        r
+    };
     Ok(serde_json::to_value(&r).unwrap_or_default())
 }
 

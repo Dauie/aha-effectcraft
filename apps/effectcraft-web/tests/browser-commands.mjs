@@ -1,3 +1,56 @@
+// Run before the smoke's real flush and reload. The original tone is a local synthetic fixture.
+export async function checkRenderOutputCollisions(js) {
+  return js(`(async () => {
+    const invoke = (id, params = {}) => effectcraft.request('ui.menu.invoke', {id, params});
+    const exec = (id, params = {}) => effectcraft.execute(id, params);
+    const assert = (ok, note) => { if (!ok) throw new Error(note); };
+    const same = (a, b) => a?.length === b?.length && a.every((byte, i) => byte === b[i]);
+    const original = effectcraft.readFile('/tone.wav');
+    assert(original?.length > 44, 'the persistence fixture must include a valid stored tone');
+    const names = ['Preview.wav', 'Explicit Preview.wav', 'Queued Collision.wav'];
+    for (const name of names) {
+      assert(await effectcraft.addFile(new File([original], name)) === '/' + name, 'seed original ' + name);
+    }
+    await effectcraft.flush();
+    const click = HTMLAnchorElement.prototype.click;
+    const downloads = new Map();
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download) downloads.set(this.download, fetch(this.href).then(r => r.arrayBuffer()).then(buf => new Uint8Array(buf)));
+      if (!this.download || this.download === 'Queued Collision.wav') click.call(this);
+    };
+    const downloaded = async (name, magic) => {
+      for (let i = 0; i < 150 && !downloads.has(name); i++) await new Promise(resolve => setTimeout(resolve, 20));
+      const b = await downloads.get(name);
+      assert(b?.length > 44 && new TextDecoder().decode(b.slice(0, 4)) === magic, 'no valid download for ' + name);
+      return b;
+    };
+    try {
+      await invoke('render.saveCurrentPreview');
+      await exec('render.saveCurrentPreview', {path: '/Explicit Preview.wav'});
+      await exec('render.saveCurrentPreview', {path: '/Preview Without Storage.aiff'});
+      await downloaded('Preview.wav', 'RIFF');
+      await downloaded('Explicit Preview.wav', 'RIFF');
+      await downloaded('Preview Without Storage.aiff', 'FORM');
+      assert(!effectcraft.files().some(f => /Preview.* \\(2\\)|Preview Without Storage/.test(f.path)), 'preview wrote into the file table');
+      for (const name of names) assert(same(effectcraft.readFile('/' + name), original), 'preview replaced ' + name);
+
+      const added = await invoke('renderQueue.add', {format: 'wav', output: '/Queued Collision.wav', timeSpan: 'custom', start: 0, end: 0.2});
+      await exec('renderQueue.setOutputModule', {item: added.item, postRenderAction: 'import'});
+      await exec('renderQueue.render');
+      const rendered = await downloaded('Queued Collision.wav', 'RIFF');
+      assert(!same(rendered, original), 'the queue download must be the rendered clip, not the stored original');
+      assert(same(effectcraft.readFile('/Queued Collision (2).wav'), rendered), 'queue must give the rendered bytes their own live path');
+      const summary = await exec('project.summary');
+      assert(summary.items.some(item => item.name === 'Queued Collision (2).wav'), 'post-render import used the wrong file');
+      await effectcraft.flush();
+      for (const name of names) assert(same(effectcraft.readFile('/' + name), original), 'flush damaged ' + name);
+      return {names, downloaded: [...downloads.keys()]};
+    } finally {
+      HTMLAnchorElement.prototype.click = click;
+    }
+  })()`);
+}
+
 // Run against the real page and its UI dispatcher, with synthetic beforeunload events
 // to inspect the page's policy without navigating or asking the browser to show a dialog.
 export async function checkBrowserCommands(js) {
@@ -33,12 +86,6 @@ export async function checkBrowserCommands(js) {
     assert(menu.some(row => row.id === preview) && commands.some(row => row.id === preview), 'audio preview is discoverable');
     await exec('comp.new', {name: 'Silent browser preview', width: 20, height: 20, duration: 0.2});
     await refuses(() => exec(preview, {path: '/GPU Preview.mp4'}), 'synchronous video preview');
-    for (const [suffix, magic] of [['wav', 'RIFF'], ['aiff', 'FORM']]) {
-      const path = '/Silent Browser Preview.' + suffix;
-      const audio = await exec(preview, {path});
-      const bytes = effectcraft.readFile(path);
-      assert(audio.bytes > 44 && bytes && new TextDecoder().decode(bytes.slice(0, 4)) === magic, 'audio preview writes ' + suffix);
-    }
     await invoke('app.settings', {page: 'export'});
     const folder = 'settings.export.defaultOutputFolder';
     const rows = () => request('ui.elements', {prefix: folder});

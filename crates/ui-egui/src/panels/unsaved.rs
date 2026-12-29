@@ -2,7 +2,7 @@
 //! window, File ▸ New Project / Open / Open Recent / Close Project / Revert, the demo project, a
 //! Home template) first ask to save a modified project. Save saves (asking for a path when the
 //! project is untitled) and continues; Don't Save continues; Cancel keeps the project open.
-//! Revert only asks to discard. Desktop `engine.execute` does not ask; page Close uses the menu guard.
+//! Revert only asks to discard. Desktop `engine.execute` does not ask; page commands use the menu guard.
 //!
 //! Automation ids: `dialog.unsaved.save`, `dialog.unsaved.dontSave` (Revert: `dialog.unsaved.revert`),
 //! `dialog.unsaved.cancel`. Enter answers Save, Cmd+Backspace (Ctrl elsewhere) Don't Save and, in
@@ -26,6 +26,20 @@ const CLOSING: &[&str] = &[
     "templates.create",
     "file.runShutdownScripts",
 ];
+
+/// The page and menus use the same list of commands that need a project decision. A batch
+/// executes engine steps directly, so these commands must be requested separately.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn route_page_command(id: &str, params: &Value) -> Result<bool, String> {
+    if id == "engine.batch"
+        && let Some(steps) = params["steps"].as_array()
+        && let Some(step) =
+            steps.iter().filter_map(|step| step.get("command").or_else(|| step.get("id")).and_then(Value::as_str)).find(|id| CLOSING.contains(id))
+    {
+        return Err(format!("Run {step} outside the batch; it can replace or close the project."));
+    }
+    Ok(CLOSING.contains(&id))
+}
 
 #[cfg(target_arch = "wasm32")]
 pub const SAVE_IN_PROGRESS: &str = "A project save is already in progress.";

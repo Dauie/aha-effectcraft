@@ -36,6 +36,28 @@ export async function checkProjectIntake(js) {
       const now = await summary();
       return now.dirty && now.path === before.path;
     };
+    for (const method of ['engine.execute', 'ui.menu.invoke']) {
+      for (const [id, params] of [
+        ['file.newProject', {}], ['file.open', {path: next}], ['file.open', {}],
+        ['file.openDemoProject', {}], ['file.revert', {}], ['file.closeProject', {}],
+      ]) {
+        const result = await request(method, {id, params});
+        assert(result.dialog === 'unsavedChanges', method + ' / ' + id + ' must use the save question');
+        await wait(() => has(cancel), 'missing save question: ' + id);
+        await click(cancel);
+        await wait(async () => !(await has(cancel)), 'Cancel must dismiss the question');
+        assert(intact() && await sameDirtyProject(), 'Cancel from ' + method + ' / ' + id + ' discarded work');
+      }
+      for (const step of [
+        {command: 'file.newProject'}, {id: 'file.open', params: {path: next}},
+        {command: 'file.openDemoProject'}, {id: 'file.revert'}, {command: 'file.closeProject'},
+      ]) {
+        const problem = await request(method, {id: 'engine.batch', params: {steps: [step]}}).then(() => '', String);
+        const id = step.command ?? step.id;
+        assert(problem.includes(id) && problem.includes('outside the batch'), 'batch must refuse ' + method + ' / ' + id + ': ' + problem);
+        assert(!(await has(cancel)) && intact() && await sameDirtyProject(), 'batch ran a step or opened a question');
+      }
+    }
     const pickerClick = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'click');
     let picked = 0;
     Object.defineProperty(HTMLInputElement.prototype, 'click', {configurable: true, writable: true, value() {
