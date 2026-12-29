@@ -104,9 +104,6 @@ fn page_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, page: &Page, cur: &Value
             // chosen on the cards).
             Item::Setting { key: "appearance.appearanceMode", .. } => appearance_ui(app, ui, cur, t, acts),
             Item::Setting { key: "appearance.lightTheme" | "appearance.darkTheme", .. } => {}
-            // The browser's project picker opens a project; it does not pick a template path.
-            #[cfg(target_arch = "wasm32")]
-            Item::Setting { key: "project.useTemplate" | "project.templatePath", .. } => {}
             Item::Setting { key, label, kind, live } => {
                 let v = get(key);
                 let id = format!("settings.{key}");
@@ -205,7 +202,10 @@ fn page_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, page: &Page, cur: &Value
                                     if r.changed() {
                                         acts.push(Act::Set(key.into(), json!(s)));
                                     }
-                                    if kind == Kind::Path && (!cfg!(target_arch = "wasm32") || app.hooks.pick_folder.is_some()) {
+                                    // Paths in Browser Storage can be typed, even without a picker for this field.
+                                    if kind == Kind::Path
+                                        && (!cfg!(target_arch = "wasm32") || (key != "project.templatePath" && app.hooks.pick_folder.is_some()))
+                                    {
                                         let b = ui.button(tr("Choose..."));
                                         reg(app, &format!("{id}.choose"), &b, "Choose...");
                                         if b.clicked() {

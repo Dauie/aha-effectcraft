@@ -2,7 +2,7 @@
 //! window, File ▸ New Project / Open / Open Recent / Close Project / Revert, the demo project, a
 //! Home template) first ask to save a modified project. Save saves (asking for a path when the
 //! project is untitled) and continues; Don't Save continues; Cancel keeps the project open.
-//! Revert only asks to discard. Agents running commands with `engine.execute` are never asked.
+//! Revert only asks to discard. Desktop `engine.execute` does not ask; page Close uses the menu guard.
 //!
 //! Automation ids: `dialog.unsaved.save`, `dialog.unsaved.dontSave` (Revert: `dialog.unsaved.revert`),
 //! `dialog.unsaved.cancel`. Enter answers Save, Cmd+Backspace (Ctrl elsewhere) Don't Save and, in
@@ -97,6 +97,7 @@ impl OpenVersion {
 /// knows whether a confirmed Save preceded it (a File snapshot may now be stale).
 #[cfg(target_arch = "wasm32")]
 pub fn open_after_consent(app: &mut EffectcraftApp, consent: Option<OpenVersion>, open: impl FnOnce(&mut EffectcraftApp, bool) + 'static) {
+    dismiss_replaced_question(app);
     if let Err(error) = check_pending_write(app, "file.open") {
         app.ui.status = error;
     } else if app.dialog_state.unsaved.command.is_some() {
@@ -105,6 +106,15 @@ pub fn open_after_consent(app: &mut EffectcraftApp, consent: Option<OpenVersion>
         app.hooks.dropped_project = Some((app.session.script_ui.project_epoch, Box::new(open)));
     } else {
         open(app, false);
+    }
+}
+
+/// A page command can replace this dialog. Drop the guarded operation and its intake reply
+/// exactly as a Cancel would; an answer from a later dialog must not reach this operation.
+#[cfg(target_arch = "wasm32")]
+pub fn dismiss_replaced_question(app: &mut EffectcraftApp) {
+    if app.dialog != Some(Dialog::UnsavedChanges) && app.dialog_state.unsaved.command.take().is_some() {
+        app.hooks.dropped_project = None;
     }
 }
 

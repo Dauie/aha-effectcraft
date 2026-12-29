@@ -128,12 +128,17 @@ impl Session {
     }
 }
 
+/// Legacy script Save is a download; only the browser adapter can confirm a file write.
+#[cfg(target_arch = "wasm32")]
 fn save_to(s: &mut Session, path: &str) -> Result<Value> {
-    if cfg!(target_arch = "wasm32") {
-        // The desktop/script writer sees a download handoff, not a verified stream close.
-        // Browser menu and page Save already dispatch through their receipt-bearing adapter.
-        return Err(EngineError::Other(crate::menus::BROWSER_UNAVAILABLE.into()));
-    }
+    let text = file_text(s, path)?;
+    s.services.download_file(path, text.as_bytes()).map_err(|e| EngineError::Other(format!("cannot download {path}: {e}")))?;
+    s.toast("The download has started. Aha Parallax can't check whether it was kept.");
+    Ok(json!({"downloaded": path, "bytes": text.len()}))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_to(s: &mut Session, path: &str) -> Result<Value> {
     let json = file_text(s, path)?;
     s.services.write_file(path, json.as_bytes()).map_err(|e| EngineError::Other(format!("cannot write {path}: {e}")))?;
     s.path = Some(path.to_string());

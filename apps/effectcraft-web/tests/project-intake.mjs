@@ -66,10 +66,63 @@ export async function checkProjectIntake(js) {
       const rejected = await effectcraft.addFile(new File(['invalid project bytes'], original.slice(1))).then(() => false, () => true);
       assert(rejected && intact() && (await summary()).path === copied, 'invalid bytes cannot overwrite or replace the current project');
       assert(!effectcraft.readFile('/intake-baseline (3).ecproj'), 'invalid bytes leave no staged file');
+      await command('layer.newSolid', {name: 'Edit before the replaced question'});
+      let replaced;
+      const abandoned = effectcraft.addFile(new File([incoming], original.slice(1))).then(() => replaced = 'opened', error => replaced = String(error));
+      await wait(() => has(dontSave), 'intake holds a question for unsaved work');
+      await request('ui.menu.invoke', {id: 'app.settings', params: {page: 'project'}});
+      await wait(() => replaced, 'replacing the intake question must settle the page reply');
+      await abandoned;
+      assert(replaced === 'Open cancelled.' && (await summary()).dirty && intact(), 'replaced question must not drop the edit or replace stored bytes');
+      await request('ui.key', {key: 'Escape'});
+      await request('ui.menu.invoke', {id: 'file.closeProject'});
+      await wait(() => has(cancel), 'Close after a replaced question still asks');
+      await click(cancel);
       return {picked, cancelledPrompt: true, originalPreserved: true, opened: copied, corruptRejected: rejected};
     } finally {
       if (pickerClick) Object.defineProperty(HTMLInputElement.prototype, 'click', pickerClick);
       else delete HTMLInputElement.prototype.click;
+    }
+  })()`);
+}
+
+export async function checkMediaBrowserProjectCollisions(js) {
+  return js(`(async () => {
+    const run = (id, params = {}) => effectcraft.execute(id, params);
+    const same = (a, b) => a?.length === b.length && a.every((x, i) => x === b[i]);
+    const wait = async (read, label) => {
+      for (let i = 0; i < 150; i++) {
+        if (read()) return;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      throw new Error(label);
+    };
+    const originalClick = HTMLInputElement.prototype.click;
+    let names;
+    HTMLInputElement.prototype.click = function () {
+      const transfer = new DataTransfer();
+      for (const name of names) {
+        const file = new File(['incoming ' + name], name.split('/').pop());
+        if (this.webkitdirectory) Object.defineProperty(file, 'webkitRelativePath', {value: name});
+        transfer.items.add(file);
+      }
+      this.files = transfer.files;
+      this.dispatchEvent(new Event('change'));
+    };
+    try {
+      for (const [action, path] of [['addFiles', 'Browser Collision.ecproj'], ['uploadFolder', 'Witness/Browser Collision.ecprojx']]) {
+        await effectcraft.saveToBrowser('/' + path);
+        const old = effectcraft.readFile('/' + path);
+        names = [path];
+        await run('mediaBrowser.action', {action});
+        const newName = '/' + path.replace(/(\\.ecprojx?)$/, ' (2)$1');
+        const incoming = new TextEncoder().encode('incoming ' + path);
+        await wait(() => same(effectcraft.readFile(newName), incoming) || same(effectcraft.readFile('/' + path), incoming), 'wait for picked files');
+        if (!same(effectcraft.readFile('/' + path), old) || !same(effectcraft.readFile(newName), incoming)) throw new Error(action + ' overwrote the saved project');
+      }
+      return true;
+    } finally {
+      HTMLInputElement.prototype.click = originalClick;
     }
   })()`);
 }
@@ -80,8 +133,11 @@ export async function checkProjectTemplateControls(js) {
     for (let i = 0; i < 150; i++) {
       const rows = await effectcraft.request('ui.elements', {prefix: 'settings.project.'});
       if (rows.some(row => row.id === 'settings.project.compactProjectFiles')) {
-        if (rows.some(row => row.id === 'settings.project.templatePath.choose' || row.id === 'settings.project.useTemplate')) {
-          throw new Error('Template Project cannot invoke Open in the web Settings');
+        if (!rows.some(row => row.id === 'settings.project.useTemplate') || !rows.some(row => row.id === 'settings.project.templatePath')) {
+          throw new Error('the browser must keep the working Template Project switch and path');
+        }
+        if (rows.some(row => row.id === 'settings.project.templatePath.choose')) {
+          throw new Error('only the unsupported Template Project Choose button is hidden');
         }
         await effectcraft.request('ui.key', {key: 'Escape'});
         return true;

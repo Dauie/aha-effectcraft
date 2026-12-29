@@ -171,6 +171,27 @@ export async function checkJointSave(js) {
       writing.finish();
       assert((await intake).includes('Open the file again'), 'must repick an unrefreshable same-name snapshot');
       assert((await run('comp.info')).layers.some(row => row.name === 'Same name drop must keep my current edit'), 'stale same-name bytes replaced the saved project');
+      // A page command can replace the app's question while the Continue modal holds a save.
+      await edit('Keep after a replaced Continue');
+      window.showSaveFilePicker = () => Promise.resolve(handle(1));
+      const confirming = run('file.saveAs', {path: '/Joint Second.ecproj'});
+      await closed(6);
+      const replaced = refused(run('file.saveAs', {path: '/Deferred after write.ecproj'}));
+      await summary();
+      window.showSaveFilePicker = () => { throw new DOMException('activation required', 'SecurityError'); };
+      writing.finish();
+      await confirming;
+      await wait(() => button(proceed), 'second Save needs Continue');
+      await menu('app.settings', {page: 'project'});
+      await wait(async () => !(await button(proceed)), 'a replacement dialog must dismiss Continue');
+      assert((await replaced).includes('Save cancelled'), 'a replaced Continue settles its page reply');
+      await request('ui.key', {key: 'Escape'});
+      await edit('Edit after the replaced Continue');
+      window.showSaveFilePicker = undefined;
+      assert((await run('file.saveAs', {path: '/After replaced Continue.ecproj'})).downloaded, 'next Save no longer waits');
+      await run('file.closeProject');
+      await wait(() => button(discard), 'next Close uses the unsaved guard');
+      await click('dialog.unsaved.cancel');
       return {writes, picks, reads, prompts, downloads, permissionChecks: permissions};
     } finally {
       window.showSaveFilePicker = original.save;

@@ -261,9 +261,6 @@ pub fn unavailable_in_browser(id: &str) -> bool {
             | "layer.revealInFinder"
             | "help.revealLogFile"
             | "effects.copyPresetsFolderPath"
-            // This command uses the synchronous exporter, which cannot wait for browser GPU
-            // readback. The Render Queue uses the browser's asynchronous export path.
-            | "render.saveCurrentPreview"
     )
 }
 

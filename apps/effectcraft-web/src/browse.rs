@@ -256,7 +256,14 @@ impl Browser for WebBrowser {
                         let Some(path) = get("path").and_then(|v| v.as_string()) else { continue };
                         match get("bytes").and_then(|b| b.dyn_into::<js_sys::Uint8Array>().ok()) {
                             Some(bytes) => {
-                                crate::files::put(&format!("/{}", path.trim_start_matches('/')), bytes.to_vec().into());
+                                let path = format!("/{}", path.trim_start_matches('/'));
+                                let bytes = bytes.to_vec().into();
+                                if crate::store::is_project_file(&path) {
+                                    // A media intake never owns the browser copy of a saved project.
+                                    crate::files::STORE.put_project_copy(&path, None, bytes);
+                                } else {
+                                    crate::files::put(&path, bytes);
+                                }
                                 n += 1;
                             }
                             None => unread.push(match get("error").and_then(|e| e.as_string()).filter(|e| !e.is_empty()) {

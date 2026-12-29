@@ -62,7 +62,7 @@ struct Snapshot {
 struct State {
     queue: PendingRequests<Save>,
     writing: bool,
-    continue_with: Option<Snapshot>,
+    continue_with: Option<(Snapshot, Option<effectcraft_ui_egui::Dialog>)>,
     after: Option<(u64, u64, After)>,
 }
 
@@ -232,7 +232,7 @@ fn cancel(app: &mut EffectcraftApp, snapshot: Snapshot, picker: bool) {
 fn settle(app: &mut EffectcraftApp, snapshot: Snapshot, outcome: Outcome) {
     STATE.with_borrow_mut(|s| s.writing = false);
     if matches!(outcome, Outcome::NeedsGesture) {
-        STATE.with_borrow_mut(|s| s.continue_with = Some(snapshot));
+        STATE.with_borrow_mut(|s| s.continue_with = Some((snapshot, app.dialog)));
         refresh(app);
         return;
     }
@@ -298,6 +298,8 @@ fn forget_file(app: &mut EffectcraftApp) {
 }
 
 pub(crate) fn poll(app: &mut EffectcraftApp, ctx: &egui::Context) {
+    effectcraft_ui_egui::panels::unsaved::dismiss_replaced_question(app);
+    cancel_replaced_continue(app);
     refresh(app);
     drive(app);
     if !app.hooks.browser_project_save_pending {
@@ -318,11 +320,20 @@ pub(crate) fn poll(app: &mut EffectcraftApp, ctx: &egui::Context) {
     }
 }
 
+fn cancel_replaced_continue(app: &mut EffectcraftApp) {
+    let replaced =
+        STATE.with_borrow_mut(|s| if s.continue_with.as_ref().is_some_and(|(_, source)| *source != app.dialog) { s.continue_with.take() } else { None });
+    if let Some((snapshot, _)) = replaced {
+        cancel(app, snapshot, true);
+    }
+}
+
 pub(crate) fn show_continue(app: &mut EffectcraftApp, ctx: &egui::Context) {
+    cancel_replaced_continue(app);
     if !STATE.with_borrow(|s| s.continue_with.is_some()) {
         return;
     }
-    let response = egui::Modal::new(egui::Id::new("parallax-continue-writing")).show(ctx, |ui| {
+    let response = egui::Modal::new(egui::Id::unique("parallax-continue-writing")).show(ctx, |ui| {
         ui.heading("Continue saving");
         ui.label("The browser needs a click to continue this save.");
         ui.horizontal(|ui| {
@@ -336,7 +347,7 @@ pub(crate) fn show_continue(app: &mut EffectcraftApp, ctx: &egui::Context) {
     });
     let (proceed, cancelled) = response.inner;
     if (proceed || cancelled || response.should_close())
-        && let Some(mut snapshot) = STATE.with_borrow_mut(|s| s.continue_with.take())
+        && let Some((mut snapshot, _)) = STATE.with_borrow_mut(|s| s.continue_with.take())
     {
         if proceed && snapshot.save.epoch == app.session.script_ui.project_epoch {
             snapshot.save.deferred = false;

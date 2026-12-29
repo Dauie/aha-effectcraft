@@ -38,6 +38,8 @@ pub mod browse;
 #[cfg(target_arch = "wasm32")]
 mod browser_drop;
 #[cfg(any(target_arch = "wasm32", test))]
+// Shared save pattern: this adapter does not use every entry point.
+#[allow(dead_code, unused_imports)]
 mod browser_write_queue;
 #[cfg(target_arch = "wasm32")]
 pub mod config_file;

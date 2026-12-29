@@ -21,7 +21,7 @@ import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, mkdtempS
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkBrowserSaveReceipt, checkSaveCancel } from "./save-cancel.mjs";
-import { checkProjectIntake, checkProjectTemplateControls } from "./project-intake.mjs";
+import { checkMediaBrowserProjectCollisions, checkProjectIntake, checkProjectTemplateControls } from "./project-intake.mjs";
 import { checkBrowserCommands } from "./browser-commands.mjs";
 import { checkJointSave } from "./joint-save.mjs";
 
@@ -626,6 +626,7 @@ try {
   check(own.isolated, "cross-origin isolated with the server's headers");
   report.steps.final2 = { ...own, screenshot: await shot("03-final") };
   report.steps.projectTemplateControls = await checkProjectTemplateControls(js);
+  report.steps.mediaBrowserProjectCollisions = await checkMediaBrowserProjectCollisions(js);
   report.steps.projectIntake = await checkProjectIntake(js);
   report.steps.browserCommands = await checkBrowserCommands(js);
   const copy = await waitDownload(name => name === "Browser Command Copy.ecproj");

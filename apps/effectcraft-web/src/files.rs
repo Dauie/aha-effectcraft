@@ -130,6 +130,9 @@ impl Services for WebServices {
         }
         Ok(())
     }
+    fn download_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        download(file_name(path), data).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))
+    }
     fn store_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         put(path, data.into());
         // A job worker's files (Content-Aware Fill) go to the page's storage.
