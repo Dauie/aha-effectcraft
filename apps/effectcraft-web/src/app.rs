@@ -115,6 +115,10 @@ impl crate::browser_drop::Intake for DropIntake<'_> {
     }
 }
 
+pub(crate) fn open_project_bytes(app: &mut EffectcraftApp, name: &str, bytes: &Arc<[u8]>, media: Vec<files::PickedBytes>) -> Result<String, String> {
+    crate::browser_drop::open(&mut DropIntake(app), "", name, bytes, media).map_err(|error| error.to_string())
+}
+
 /// A project from a picker, drop or page request stays outside durable storage until the
 /// unsaved-work decision and a successful engine Open. A name collision opens a new copy.
 pub(crate) fn ingest(app: &mut EffectcraftApp, read: Result<Vec<files::PickedBytes>, String>, reply: impl FnOnce(Result<String, String>) + 'static) {
@@ -129,8 +133,8 @@ pub(crate) fn ingest(app: &mut EffectcraftApp, read: Result<Vec<files::PickedByt
             reply(Ok(first));
         }
         Ok(Batch::Open { project: (name, bytes), media }) => {
-            effectcraft_ui_egui::panels::unsaved::open_after_consent(app, move |app| {
-                let result = browser_drop::open(&mut DropIntake(app), "", &name, &bytes, media).map_err(|error| error.to_string());
+            effectcraft_ui_egui::panels::unsaved::open_after_consent(app, None, move |app, saved| {
+                let result = crate::project_open::reject_stale_snapshot(app, &name, saved).and_then(|()| open_project_bytes(app, &name, &bytes, media));
                 if let Err(error) = &result {
                     app.ui.status = error.clone();
                 }
@@ -200,6 +204,7 @@ impl eframe::App for WebApp {
             f(&mut self.app);
         }
         self.app.tick(ctx, frame);
+        crate::project_save::poll(&mut self.app, ctx);
         let actions = AFTER_TICK.with(|a| std::mem::take(&mut *a.borrow_mut()));
         for f in actions {
             f(&mut self.app);
@@ -237,6 +242,7 @@ impl eframe::App for WebApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
+        crate::project_save::show_continue(&mut self.app, ui.ctx());
         self.publish_leave_guard();
         crate::aha_handoff::after_editor(ui);
     }
@@ -296,12 +302,7 @@ fn install_hooks(app: &mut EffectcraftApp) {
         // the import happens when the browser hands over the files
         Vec::new()
     }));
-    app.hooks.pick_open_project = Some(Box::new(|| {
-        if let Err(e) = files::pick(".ecproj,.ecprojx", false, post_intake) {
-            log::warn!("file picker: {e:?}");
-        }
-        None
-    }));
+    app.hooks.browser_open_project = Some(crate::project_open::begin);
     // Saving downloads the file: the chosen name is all a "save dialog" needs. A project (Save As,
     // Save a Copy) asks for the name, starting from the open project's (#2788): without asking,
     // Save As would replace the open project's file; Cancel cancels. A name that is already in

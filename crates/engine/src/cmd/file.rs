@@ -129,6 +129,11 @@ impl Session {
 }
 
 fn save_to(s: &mut Session, path: &str) -> Result<Value> {
+    if cfg!(target_arch = "wasm32") {
+        // The desktop/script writer sees a download handoff, not a verified stream close.
+        // Browser menu and page Save already dispatch through their receipt-bearing adapter.
+        return Err(EngineError::Other(crate::menus::BROWSER_UNAVAILABLE.into()));
+    }
     let json = file_text(s, path)?;
     s.services.write_file(path, json.as_bytes()).map_err(|e| EngineError::Other(format!("cannot write {path}: {e}")))?;
     s.path = Some(path.to_string());

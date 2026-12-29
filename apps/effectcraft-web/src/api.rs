@@ -182,6 +182,10 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
                 let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(effectcraft_engine::scriptui::RENDER_WAIT_MESSAGE));
                 return;
             }
+            if let Err(error) = crate::project_save::rules(&p) {
+                let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error));
+                return;
+            }
             let delivered: std::sync::Arc<[u8]> = match session.browser_project_text(&p) {
                 Ok(text) => text.into_bytes().into(),
                 Err(error) => {
@@ -193,6 +197,7 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
             let revision = session.revision;
             let project = std::sync::Arc::clone(&session.project);
             // Keep both the leave and replacement guards armed until storage commits the bytes.
+            app.hooks.browser_storage_save_pending = true;
             app.hooks.browser_project_save_pending = true;
             crate::app::hold_for_project_save();
             crate::files::put(&p, delivered.clone());
@@ -200,7 +205,7 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
             wasm_bindgen_futures::spawn_local(async move {
                 let written = wasm_bindgen_futures::JsFuture::from(receipt).await;
                 crate::post(move |app| {
-                    app.hooks.browser_project_save_pending = false;
+                    app.hooks.browser_storage_save_pending = false;
                     if let Err(error) = written {
                         let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&crate::persist::js_err(error)));
                         return;
@@ -213,8 +218,13 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
                     }
                     let bytes = delivered.len();
                     app.session.browser_file_written(p.clone(), revision, project);
-                    app.session.toast(format!("Saved {p}"));
-                    let _ = resolve.call1(&JsValue::NULL, &to_js(&json!({"path": p, "bytes": bytes})));
+                    let earlier = app.session.is_dirty();
+                    app.session.toast(if earlier {
+                        "The file contains an earlier version; newer changes aren't saved yet.".to_owned()
+                    } else {
+                        format!("Saved {p}")
+                    });
+                    let _ = resolve.call1(&JsValue::NULL, &to_js(&json!({"path": p, "bytes": bytes, "earlierVersion": earlier})));
                 });
             });
         });

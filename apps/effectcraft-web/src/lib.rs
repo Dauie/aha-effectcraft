@@ -50,6 +50,8 @@ pub mod frames;
 #[cfg(target_arch = "wasm32")]
 pub mod persist;
 #[cfg(target_arch = "wasm32")]
+mod project_open;
+#[cfg(target_arch = "wasm32")]
 mod project_save;
 #[cfg(target_arch = "wasm32")]
 pub mod storage;

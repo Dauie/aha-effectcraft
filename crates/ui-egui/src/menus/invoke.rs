@@ -228,7 +228,16 @@ pub fn invoke(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, params: V
     }
     crate::control::check_script_render(app, id)?;
     #[cfg(target_arch = "wasm32")]
-    crate::panels::unsaved::check_pending_write(app, id)?;
+    {
+        if id == "file.closeProject" {
+            app.session.check_gate(id, &params)?;
+            if app.hooks.browser_project_save_pending {
+                app.hooks.browser_close_after_save = Some(app.session.script_ui.project_epoch);
+                return Ok(json!({"waitingForSave": true}));
+            }
+        }
+        crate::panels::unsaved::check_pending_write(app, id)?;
+    }
     #[cfg(target_arch = "wasm32")]
     if matches!(id, "file.save" | "file.saveAs" | "file.incrementAndSave")
         && let Some(save) = app.hooks.browser_project_save
@@ -366,6 +375,15 @@ pub fn invoke(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, params: V
     // Closing a modified project asks to save it first; the command runs once answered.
     if crate::panels::unsaved::guard(app, id, &params) {
         return Ok(json!({"dialog": "unsavedChanges"}));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if id == "file.open"
+        && params.get("path").is_none()
+        && let Some(open) = app.hooks.browser_open_project
+    {
+        app.session.check_gate(id, &params)?;
+        open(app, None);
+        return Ok(json!({"dialog": "file.open"}));
     }
     // Deleting Project items that compositions use asks first, as in After Effects.
     if crate::panels::delete_items::guard(app, id, &params) {

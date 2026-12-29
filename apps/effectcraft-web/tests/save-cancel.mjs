@@ -22,7 +22,7 @@ export async function checkSaveCancel(js) {
       const failures = [];
       for (const [name, pick] of [
         ["smoke-cancelled.ecproj", async () => { throw new DOMException("test picker cancelled", "AbortError"); }],
-        ["smoke-failed.ecproj", async () => ({name: "smoke-failed.ecproj", createWritable: async () => ({
+        ["smoke-failed.ecproj", async () => ({name: "smoke-failed.ecproj", getFile: async () => new File([], "smoke-failed.ecproj", {lastModified: 1}), createWritable: async () => ({
           write: async () => {}, close: async () => { throw new DOMException("test close failed", "QuotaExceededError"); },
           abort: async () => {},
         })})],
@@ -50,7 +50,7 @@ export async function checkSaveCancel(js) {
     throw new Error(`cancelling the browser save must leave the project unsaved with its leave warning: ${JSON.stringify(result)}`);
   }
   const [cancel, failed] = result.failures;
-  if (cancel.error !== "Save cancelled." || !failed.error?.startsWith("Couldn't save:") ||
+  if (cancel.error !== "Save cancelled." || !failed.error?.includes("The file you picked may now be empty.") ||
       result.failures.some((r) => !r.dirty || !r.pathUnchanged || !r.noFile || r.allowedLeave)) {
     throw new Error(`a cancelled picker or failed close must not mark the file saved: ${JSON.stringify(result.failures)}`);
   }

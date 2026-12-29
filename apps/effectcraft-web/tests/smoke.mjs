@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { checkBrowserSaveReceipt, checkSaveCancel } from "./save-cancel.mjs";
 import { checkProjectIntake, checkProjectTemplateControls } from "./project-intake.mjs";
 import { checkBrowserCommands } from "./browser-commands.mjs";
+import { checkJointSave } from "./joint-save.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -629,6 +630,7 @@ try {
   report.steps.browserCommands = await checkBrowserCommands(js);
   const copy = await waitDownload(name => name === "Browser Command Copy.ecproj");
   check(JSON.parse(readFileSync(join(downloads, copy.name), "utf8")), "Save a Copy wrote a readable project file");
+  report.steps.jointSave = await checkJointSave(js);
 } catch (e) {
   failed = true;
   report.error = String(e?.stack || e);

@@ -54,13 +54,20 @@ pub struct Hooks {
     pub pick_files: Option<Box<dyn Fn(&[&str]) -> Vec<String>>>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     pub pick_open_project: Option<Box<dyn Fn() -> Option<String>>>,
-    /// A browser drop held off the file table until the unsaved-changes prompt accepts Open.
+    /// Starts a specific menu Open picker, with one-shot consent when Don't Save was pressed.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) dropped_project: Option<(u64, Box<dyn FnOnce(&mut crate::EffectcraftApp)>)>,
+    pub browser_open_project: Option<fn(&mut crate::EffectcraftApp, Option<crate::panels::unsaved::OpenVersion>)>,
+    /// A picked or dropped project held until the unsaved-changes prompt accepts Open.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) dropped_project: Option<(u64, Box<dyn FnOnce(&mut crate::EffectcraftApp, bool)>)>,
     #[cfg(target_arch = "wasm32")]
     pub browser_project_save: Option<fn(&mut crate::EffectcraftApp, &str, Option<&str>) -> Result<(), String>>,
     #[cfg(target_arch = "wasm32")]
     pub browser_project_save_pending: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_storage_save_pending: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_close_after_save: Option<u64>,
     #[cfg(target_arch = "wasm32")]
     pub after_browser_project_save: Option<Box<dyn FnOnce(&mut crate::EffectcraftApp)>>,
     /// Filename for a subsequent Ctrl+S, kept verbatim for the queue's handle lookup.

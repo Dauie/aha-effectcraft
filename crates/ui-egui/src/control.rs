@@ -358,7 +358,9 @@ fn execute_command(app: &mut EffectcraftApp, ctx: &egui::Context, method: &str, 
         return err(e);
     }
     #[cfg(target_arch = "wasm32")]
-    if let Err(error) = crate::panels::unsaved::check_pending_write(app, id) {
+    if id != "file.closeProject"
+        && let Err(error) = crate::panels::unsaved::check_pending_write(app, id)
+    {
         app.ui.status = error.clone();
         return err(error);
     }
@@ -370,7 +372,7 @@ fn execute_command(app: &mut EffectcraftApp, ctx: &egui::Context, method: &str, 
     // `engine.execute` runs engine commands exactly as headless (never opens a dialog, e.g.
     // `comp.new {}` creates a default comp); UI-only ids (`tool.*`, `view.*`, `window.*`,
     // `playback.*` …) and `ui.menu.invoke` go through the menu dispatcher like a click.
-    let r = if (method == "engine.execute" && effectcraft_engine::find_command(id).is_some())
+    let r = if (method == "engine.execute" && effectcraft_engine::find_command(id).is_some() && !(cfg!(target_arch = "wasm32") && id == "file.closeProject"))
         || (id == "renderQueue.render" && params.get("wait").and_then(Value::as_bool) == Some(true))
     {
         execute_engine(app, id, params)

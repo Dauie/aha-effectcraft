@@ -255,6 +255,11 @@ pub fn zip_store(entries: &[(String, Arc<[u8]>)]) -> Vec<u8> {
 
 /// Show the browser's file picker; no file enters the table before the intake decision.
 pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Result<Vec<PickedBytes>, String>) + 'static) -> Result<(), JsValue> {
+    choose(accept, multiple, move |picked| read_picked(picked, then))
+}
+
+/// Return File snapshots without reading a payload; an Open decision can still be pending.
+pub(crate) fn choose(accept: &str, multiple: bool, then: impl FnOnce(Vec<web_sys::File>) + 'static) -> Result<(), JsValue> {
     let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
     let input: web_sys::HtmlInputElement = doc.create_element("input")?.dyn_into()?;
     input.set_type("file");
@@ -263,7 +268,7 @@ pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Result<Vec<PickedByt
     let inp = input.clone();
     let on_change = Closure::once_into_js(move || {
         let Some(list) = inp.files() else { return };
-        read_picked((0..list.length()).filter_map(|i| list.get(i)).collect(), then);
+        then((0..list.length()).filter_map(|i| list.get(i)).collect());
     });
     input.add_event_listener_with_callback("change", on_change.unchecked_ref())?;
     input.click();

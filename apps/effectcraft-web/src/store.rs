@@ -295,6 +295,12 @@ impl Store {
         (path, version)
     }
 
+    /// Receipt for the exact revision of a browser file entry opened by this tab.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn file_version(&self, path: &str) -> Option<u64> {
+        self.lock().get(&file_key(path)).map(|entry| entry.version)
+    }
+
     /// Size and content hash of the file under `path`. The hash is stored on the entry so a
     /// later key does not walk the bytes again.
     pub fn file_identity(&self, path: &str) -> Option<(u64, u64)> {

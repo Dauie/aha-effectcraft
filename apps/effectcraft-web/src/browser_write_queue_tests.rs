@@ -2,6 +2,131 @@ use super::*;
 
 type Files = Ledger<u8, &'static str>;
 
+#[test]
+fn a_second_request_keeps_its_intent_behind_the_current_write() {
+    let mut pending = PendingRequests::default();
+    pending.push("Save As");
+    pending.push("Save a Copy");
+    assert_eq!(pending.next(true), None);
+    assert_eq!(pending.next(false), Some("Save As"));
+    assert_eq!(pending.next(true), None);
+    assert_eq!(pending.next(false), Some("Save a Copy"));
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn merge_only_the_waiting_tail_and_drop_plain_saves_without_dropping_other_intents() {
+    let mut pending = PendingRequests::default();
+    let merge = |last: &mut (&str, bool), next: &(&str, bool)| {
+        if last.0 != "Save" || next.0 != "Save" {
+            return false;
+        }
+        last.1 |= next.1;
+        true
+    };
+    pending.push_or_merge(("Save", false), merge);
+    assert_eq!(pending.next(false), Some(("Save", false))); // in flight, not part of the merge
+    pending.push_or_merge(("Save", false), merge);
+    pending.push_or_merge(("Save", true), merge);
+    pending.push(("Save As", false));
+    pending.push_or_merge(("Save", false), merge);
+    pending.push(("Copy", false));
+    assert_eq!(pending.next(false), Some(("Save", true)));
+    pending.retain(|(action, _)| *action != "Save");
+    assert_eq!(pending.next(false), Some(("Save As", false)));
+    assert_eq!(pending.next(false), Some(("Copy", false)));
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn changed_or_unreadable_metadata_needs_overwrite_consent() {
+    let last_read = FileVersion { size: 45, modified_ms: 1 };
+    let reuse = HandleOrigin::Reuse(1);
+    assert!(!needs_overwrite_confirmation(reuse, Some(Some(last_read)), Some(last_read)));
+    assert!(needs_overwrite_confirmation(reuse, Some(Some(last_read)), Some(FileVersion { modified_ms: 2, ..last_read })));
+    assert!(needs_overwrite_confirmation(reuse, Some(Some(last_read)), Some(FileVersion { size: 46, ..last_read })));
+    assert!(needs_overwrite_confirmation(reuse, Some(Some(last_read)), None));
+    assert!(needs_overwrite_confirmation(reuse, Some(None), Some(last_read)));
+    assert!(needs_overwrite_confirmation(HandleOrigin::Picker, None, Some(last_read)));
+    assert!(!needs_overwrite_confirmation(HandleOrigin::Picker, None, Some(FileVersion { size: 0, ..last_read })));
+}
+
+#[test]
+fn a_save_picker_can_empty_a_known_file_but_reuse_needs_consent() {
+    let mut files = Files::new();
+    let original = file(&mut files, doc(1), 1, vec![], "original save");
+    let old = FileVersion { size: 45, modified_ms: 1 };
+    files.finish(&original, doc(1), Finish::File { handle: 1, reusable_name: Some("Project.tcraft".into()), baseline: Some(old) });
+    // Chromium may empty the original after its own replace prompt. Save As gets a new handle for the same entry.
+    let intent = save_as(1, DownloadBaseline::KeepLastFile);
+    let picked = file(&mut files, intent, 2, vec![(1, Some(true))], "Save As");
+    assert_eq!(picked.target, original.target);
+    let expected = files.baseline(picked.target.as_ref());
+    assert_eq!(expected, Some(Some(old)));
+    let empty = FileVersion { size: 0, modified_ms: 2 };
+    assert!(!needs_overwrite_confirmation(HandleOrigin::Picker, expected, Some(empty)));
+    assert!(needs_overwrite_confirmation(HandleOrigin::Reuse(1), expected, Some(empty)));
+    assert!(needs_overwrite_confirmation(HandleOrigin::Picker, expected, None));
+    assert!(needs_overwrite_confirmation(HandleOrigin::Picker, expected, Some(FileVersion { size: 22, ..empty })));
+    // A closed stream records the newly observed metadata, not the zero-byte picker version or the old baseline.
+    let written = FileVersion { size: 73, modified_ms: 3 };
+    files.finish(&picked, intent, Finish::File { handle: 2, reusable_name: Some("Project.tcraft".into()), baseline: Some(written) });
+    assert_eq!(files.reusable(1, "Project.tcraft"), Some(2));
+    let next = file(&mut files, doc(1), 2, vec![], "subsequent Save");
+    let expected = files.baseline(next.target.as_ref());
+    assert_eq!(expected, Some(Some(written)));
+    assert!(!needs_overwrite_confirmation(HandleOrigin::Reuse(1), expected, Some(written)));
+    assert!(needs_overwrite_confirmation(HandleOrigin::Reuse(1), expected, Some(FileVersion { size: 0, modified_ms: 4 })));
+}
+
+#[test]
+fn failed_picker_drops_the_known_or_possible_owner_but_keeps_a_different_file() {
+    let mut files = Files::new();
+    let baseline = Some(FileVersion { size: 45, modified_ms: 1 });
+    for (document, handle) in [(1, 1), (2, 2), (3, 3)] {
+        let compared = (1..handle).map(|key| (key, Some(false))).collect();
+        let linked = file(&mut files, doc(document), handle, compared, "save");
+        files.finish(&linked, doc(document), Finish::File { handle, reusable_name: Some("Same.tcraft".into()), baseline });
+    }
+    let earlier = file(&mut files, doc(2), 2, vec![(1, Some(false)), (3, Some(false))], "earlier write");
+    let compare = vec![(1, Some(true)), (2, None), (3, Some(false))];
+    let mut prior = Vec::new();
+    files.wait_for_possible_picker_targets(&4, &compare, &mut prior);
+    assert_eq!(prior, ["earlier write"]);
+    files.finish(&earlier, doc(2), Finish::File { handle: 2, reusable_name: Some("Same.tcraft".into()), baseline });
+    assert_eq!(files.invalidate_picker(&4, &compare), [1, 2]);
+    for key in [1, 2] {
+        assert!(files.files.iter().find(|file| file.key == key).unwrap().baseline.is_none());
+        assert_eq!(files.reusable(u64::from(key), "Same.tcraft"), None);
+    }
+    assert_eq!(files.baseline(Some(&3)), Some(baseline));
+    assert_eq!(files.reusable(3, "Same.tcraft"), Some(3));
+}
+
+#[test]
+fn foreign_size_or_failed_metadata_after_close_is_not_a_baseline() {
+    let mut files = Files::new();
+    let save = file(&mut files, doc(1), 1, vec![], "closed write");
+    let ours = FileVersion { size: 45, modified_ms: 1 };
+    let foreign = FileVersion { size: 12, modified_ms: 2 };
+    assert_eq!(written_baseline(45, Some(ours)), Some(ours));
+    assert_eq!(written_baseline(45, None), None);
+    let baseline = written_baseline(45, Some(foreign));
+    files.finish(&save, doc(1), Finish::File { handle: 1, reusable_name: Some("Project.tcraft".into()), baseline });
+    assert_eq!(files.baseline(save.target.as_ref()), Some(None));
+    assert!(needs_overwrite_confirmation(HandleOrigin::Reuse(1), files.baseline(save.target.as_ref()), Some(foreign)));
+}
+
+#[test]
+fn project_save_and_open_agree_on_suffix_and_size() {
+    assert_eq!(ProjectRules { suffix: "tcraft", max_bytes: None }.check("Large.tcraft", 300 << 20), Ok(()));
+    let rules = ProjectRules { suffix: "fcproj", max_bytes: Some(256 << 20) };
+    assert_eq!(rules.check("My cut.FCPROJ", 256 << 20), Ok(()));
+    assert_eq!(rules.check("My cut.fcproj", (256 << 20) + 1), Err(Error::ProjectTooLarge(256 << 20)));
+    assert_eq!(rules.check("My cut.fcproj.txt", 1), Err(Error::ProjectSuffix("fcproj")));
+    assert_eq!(rules.check("My cut", 1), Err(Error::ProjectSuffix("fcproj")));
+}
+
 fn doc(document: u64) -> Intent {
     Intent::Save { document, mode: SaveMode::Save, download_baseline: DownloadBaseline::KeepLastFile }
 }
@@ -15,7 +140,7 @@ fn file(files: &mut Files, intent: Intent, handle: u8, compared: Compared<u8>, l
 }
 
 fn stored(files: &mut Files, intent: Intent, linked: &Linked<u8, &'static str>, name: &str) -> Option<u64> {
-    files.finish(linked, intent, Finish::File { handle: linked.target.unwrap(), reusable_name: Some(name.into()) })
+    files.finish(linked, intent, Finish::File { handle: linked.target.unwrap(), reusable_name: Some(name.into()), baseline: None })
 }
 
 #[test]
@@ -107,7 +232,7 @@ fn mismatched_extension_keeps_identity_without_reuse() {
     let wrong_extension = file(&mut files, doc(1), 1, vec![], "write kept without reuse");
     let copy = file(&mut files, Intent::Copy, 2, vec![(1, Some(true))], "copy");
     assert_eq!(copy.prior, ["write kept without reuse"]);
-    files.finish(&wrong_extension, doc(1), Finish::File { handle: 1, reusable_name: None });
+    files.finish(&wrong_extension, doc(1), Finish::File { handle: 1, reusable_name: None, baseline: None });
     assert_eq!(files.reusable(1, "X"), None);
     assert_eq!(stored(&mut files, Intent::Copy, &copy, "Y"), Some(1));
 }
@@ -124,7 +249,7 @@ fn repicking_the_same_file_retains_the_working_handle_not_the_queue_key() {
     let queued = file(&mut files, doc(1), 1, vec![], "save with old handle");
     assert_eq!(queued.target, retry.target);
     assert_eq!(queued.prior, ["retry using working handle", "retry using working handle"]);
-    files.finish(&retry, doc(1), Finish::File { handle: 2, reusable_name: Some("X".into()) });
+    files.finish(&retry, doc(1), Finish::File { handle: 2, reusable_name: Some("X".into()), baseline: None });
     assert_eq!(files.revalidate(queued.target.as_ref(), &1, 1, "X"), Err(Error::FileChanged));
     assert_eq!(files.revalidate(queued.target.as_ref(), &2, 1, "X"), Ok(()));
     assert_eq!(files.reusable(1, "X"), Some(2));

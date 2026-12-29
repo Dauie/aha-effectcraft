@@ -76,19 +76,49 @@ fn ask(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
     true
 }
 
-/// Run a browser Open request only after the ordinary save/discard decision. The captured
-/// bytes are not shared with the file table, and Cancel drops the entire request.
+/// A menu pick owns a single discard decision for the project and revision at launch.
+/// It cannot authorize other Open requests or a later edit.
 #[cfg(target_arch = "wasm32")]
-pub fn open_after_consent(app: &mut EffectcraftApp, open: impl FnOnce(&mut EffectcraftApp) + 'static) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct OpenVersion {
+    pub epoch: u64,
+    revision: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl OpenVersion {
+    pub fn of(app: &EffectcraftApp) -> Self {
+        Self { epoch: app.session.script_ui.project_epoch, revision: app.session.revision }
+    }
+}
+
+/// Run a browser Open request only after the ordinary save/discard decision. The captured
+/// file is not shared with the file table, and Cancel drops the entire request. The callback
+/// knows whether a confirmed Save preceded it (a File snapshot may now be stale).
+#[cfg(target_arch = "wasm32")]
+pub fn open_after_consent(app: &mut EffectcraftApp, consent: Option<OpenVersion>, open: impl FnOnce(&mut EffectcraftApp, bool) + 'static) {
     if let Err(error) = check_pending_write(app, "file.open") {
         app.ui.status = error;
     } else if app.dialog_state.unsaved.command.is_some() {
         app.ui.status = "Answer the save prompt before opening another project.".into();
-    } else if ask(app, "file.open", &json!({})) {
+    } else if consent != Some(OpenVersion::of(app)) && ask(app, "file.open", &json!({})) {
         app.hooks.dropped_project = Some((app.session.script_ui.project_epoch, Box::new(open)));
     } else {
-        open(app);
+        open(app, false);
     }
+}
+
+/// Apply Don't Save to this one chooser, not to the project or to other Open commands.
+#[cfg(target_arch = "wasm32")]
+fn open_with_discard_consent(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
+    if id != "file.open" || params.get("path").is_some() {
+        return false;
+    }
+    if let Some(open) = app.hooks.browser_open_project {
+        open(app, Some(OpenVersion::of(app)));
+        return true;
+    }
+    false
 }
 
 /// The root window's close decision, which the runtime's close path (`crate::framework`, `close_path`) asks when the
@@ -231,6 +261,8 @@ fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
         app.ui.status = "The project changed while Open was pending. Choose the files again.".into();
         return;
     }
+    #[cfg(target_arch = "wasm32")]
+    let saved = matches!(a, Answer::Save);
     let finish = move |app: &mut EffectcraftApp, ctx: &egui::Context| {
         if id == "app.quit" {
             app.dialog_state.unsaved.quitting = true;
@@ -239,7 +271,11 @@ fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
         }
         #[cfg(target_arch = "wasm32")]
         if let Some((_, open)) = drop_open {
-            open(app);
+            open(app, saved);
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if !saved && open_with_discard_consent(app, &id, &params) {
             return;
         }
         app.dialog_state.unsaved.answered = true;
