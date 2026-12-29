@@ -258,6 +258,9 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::learn::specs());
         v.extend(crate::templates::specs());
         v.extend(crate::preview::specs());
+        if cfg!(target_arch = "wasm32") {
+            v.retain(|spec| !crate::menus::unavailable_in_browser(spec.id));
+        }
         v
     })
 }

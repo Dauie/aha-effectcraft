@@ -17,11 +17,12 @@
 // report; exits non-zero on failure.
 // `--headed` shows the browser.
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkBrowserSaveReceipt, checkSaveCancel } from "./save-cancel.mjs";
 import { checkProjectIntake, checkProjectTemplateControls } from "./project-intake.mjs";
+import { checkBrowserCommands } from "./browser-commands.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -625,6 +626,9 @@ try {
   report.steps.final2 = { ...own, screenshot: await shot("03-final") };
   report.steps.projectTemplateControls = await checkProjectTemplateControls(js);
   report.steps.projectIntake = await checkProjectIntake(js);
+  report.steps.browserCommands = await checkBrowserCommands(js);
+  const copy = await waitDownload(name => name === "Browser Command Copy.ecproj");
+  check(JSON.parse(readFileSync(join(downloads, copy.name), "utf8")), "Save a Copy wrote a readable project file");
 } catch (e) {
   failed = true;
   report.error = String(e?.stack || e);

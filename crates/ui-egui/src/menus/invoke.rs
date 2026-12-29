@@ -223,6 +223,9 @@ pub fn waits_on_dialog(result: &Value) -> bool {
 
 /// Execute a UI or engine command by id.
 pub fn invoke(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    if cfg!(target_arch = "wasm32") && effectcraft_engine::menus::unavailable_in_browser(id) {
+        return Err(crate::i18n::tr(effectcraft_engine::menus::BROWSER_UNAVAILABLE).to_string());
+    }
     crate::control::check_script_render(app, id)?;
     #[cfg(target_arch = "wasm32")]
     crate::panels::unsaved::check_pending_write(app, id)?;

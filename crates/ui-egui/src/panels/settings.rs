@@ -205,7 +205,7 @@ fn page_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, page: &Page, cur: &Value
                                     if r.changed() {
                                         acts.push(Act::Set(key.into(), json!(s)));
                                     }
-                                    if kind == Kind::Path {
+                                    if kind == Kind::Path && (!cfg!(target_arch = "wasm32") || app.hooks.pick_folder.is_some()) {
                                         let b = ui.button(tr("Choose..."));
                                         reg(app, &format!("{id}.choose"), &b, "Choose...");
                                         if b.clicked() {

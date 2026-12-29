@@ -553,7 +553,7 @@ fn contents_menu(app: &mut EffectcraftApp, ui: &mut egui::Ui, ctx: &egui::Contex
     let view = app.ui.effects_view.clone();
     let mark = |on: bool, l: &str| if on { format!("✓ {l}") } else { format!("    {l}") };
     let copy_label = format!("    {}", tr("Copy Presets Folder Path"));
-    let menu = vec![
+    let mut menu = vec![
         mark(view.depth == "all", "Show Effects for All Color Depths"),
         mark(view.depth == "32", "Show 32 bpc Effects Only"),
         mark(view.depth == "gpu", "Show GPU Accelerated Effects Only"),
@@ -565,9 +565,10 @@ fn contents_menu(app: &mut EffectcraftApp, ui: &mut egui::Ui, ctx: &egui::Contex
         "-".into(),
         "    Refresh List".into(),
         "    Clear Recently Used".into(),
-        "-".into(),
-        copy_label.clone(),
     ];
+    if !cfg!(target_arch = "wasm32") {
+        menu.extend(["-".into(), copy_label.clone()]);
+    }
     let mut force_scan = false;
     let separators = menu.iter().filter(|label| *label == "-").count();
     let choice = if widgets::popup_is_open(ui, mpop) {

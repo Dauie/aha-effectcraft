@@ -170,6 +170,9 @@ pub fn bindables(ui: &[UiCommand]) -> Vec<Bindable> {
     let mut out: Vec<Bindable> = vec![];
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut push = |b: Bindable, out: &mut Vec<Bindable>| {
+        if cfg!(target_arch = "wasm32") && crate::menus::unavailable_in_browser(&b.command) {
+            return;
+        }
         if let Some(&i) = seen.get(&b.key) {
             // Same command in two menus: merge defaults.
             for d in b.defaults {

@@ -247,15 +247,50 @@ pub fn top_level() -> Vec<&'static str> {
         .collect()
 }
 
+pub const BROWSER_UNAVAILABLE: &str = "Aha Parallax can't do this in the browser.";
+
+/// Commands that require an OS window, a local directory, or a desktop file manager.
+pub fn unavailable_in_browser(id: &str) -> bool {
+    matches!(
+        id,
+        "app.quit"
+            | "file.collectFiles"
+            | "file.watchFolder"
+            | "file.watchFolder.poll"
+            | "file.revealInFinder"
+            | "layer.revealInFinder"
+            | "help.revealLogFile"
+            | "effects.copyPresetsFolderPath"
+            // This command uses the synchronous exporter, which cannot wait for browser GPU
+            // readback. The Render Queue uses the browser's asynchronous export path.
+            | "render.saveCurrentPreview"
+    )
+}
+
+fn remove_browser_unavailable(nodes: &mut Vec<MenuNode>) {
+    nodes.retain_mut(|node| match node {
+        MenuNode::Item(entry) => !unavailable_in_browser(&entry.command),
+        MenuNode::Submenu { children, .. } => {
+            remove_browser_unavailable(children);
+            !children.is_empty()
+        }
+        _ => true,
+    });
+}
+
 /// The menu bar for this platform.
 pub fn menu_bar() -> &'static [MenuNode] {
     static BAR: OnceLock<Vec<MenuNode>> = OnceLock::new();
     BAR.get_or_init(|| {
         // The tree is a constant (a test parses it on every platform); never panic over it.
-        parse(TREE, cfg!(target_os = "macos")).unwrap_or_else(|e| {
+        let mut bar = parse(TREE, cfg!(target_os = "macos")).unwrap_or_else(|e| {
             log::error!("menu tree: {e}");
             Vec::new()
-        })
+        });
+        if cfg!(target_arch = "wasm32") {
+            remove_browser_unavailable(&mut bar);
+        }
+        bar
     })
 }
 

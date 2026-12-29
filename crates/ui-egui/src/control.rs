@@ -846,6 +846,9 @@ fn resize(ctx: &egui::Context, p: &Value) -> Outcome {
 /// Sends the viewport close request. `force: true` marks the unsaved-changes state as
 /// quitting, so a modified project closes without the save prompt.
 fn quit(app: &mut EffectcraftApp, ctx: &egui::Context, p: &Value) -> Outcome {
+    if cfg!(target_arch = "wasm32") {
+        return err(crate::i18n::tr(effectcraft_engine::menus::BROWSER_UNAVAILABLE));
+    }
     // A modified project asks to save first unless `force: true`.
     if p.get("force").and_then(Value::as_bool).unwrap_or(false) {
         app.dialog_state.unsaved.quitting = true;
