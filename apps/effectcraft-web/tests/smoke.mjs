@@ -21,6 +21,7 @@ import { mkdirSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "no
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkBrowserSaveReceipt, checkSaveCancel } from "./save-cancel.mjs";
+import { checkProjectIntake, checkProjectTemplateControls } from "./project-intake.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -622,6 +623,8 @@ try {
   check(own.manifest === 404 && own.workers === 0, `no manifest or service worker of its own: ${JSON.stringify(own)}`);
   check(own.isolated, "cross-origin isolated with the server's headers");
   report.steps.final2 = { ...own, screenshot: await shot("03-final") };
+  report.steps.projectTemplateControls = await checkProjectTemplateControls(js);
+  report.steps.projectIntake = await checkProjectIntake(js);
 } catch (e) {
   failed = true;
   report.error = String(e?.stack || e);

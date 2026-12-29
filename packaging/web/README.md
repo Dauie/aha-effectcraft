@@ -51,7 +51,7 @@ location /effectcraft/ {
     types { application/wasm wasm; text/javascript js; text/html html; }
     gzip on;
     gzip_types application/wasm text/javascript text/html;
-    location ~* (\.(wasm|js)|index\.html)$ { add_header Cache-Control "no-cache"; }
+    location ~* (\.(wasm|js)|index\.html|editor\.css)$ { add_header Cache-Control "no-cache"; }
 }
 ```
 

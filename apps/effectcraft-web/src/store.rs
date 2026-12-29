@@ -393,10 +393,15 @@ pub enum FileKind {
     AutoSave,
 }
 
+/// Both native project encodings are protected from media cleanup and imported as projects.
+pub fn is_project_file(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("ecproj") || ext.eq_ignore_ascii_case("ecprojx"))
+}
+
 impl FileKind {
     pub fn of(path: &str) -> FileKind {
         let lower = path.to_ascii_lowercase();
-        if !lower.ends_with(".ecproj") {
+        if !is_project_file(&lower) {
             return FileKind::Media;
         }
         let name = lower.rsplit('/').next().unwrap_or(&lower);
@@ -644,6 +649,18 @@ mod tests {
         let deleted: Vec<String> = s.lock().take_pending().into_iter().filter(|p| p.data.is_none()).map(|p| p.key).collect();
         assert_eq!(deleted.len(), 2, "the deletions are flushed to browser storage");
         assert_eq!(s.usage()["media"]["count"], 0);
+    }
+
+    #[test]
+    fn clear_imported_media_preserves_native_xml_projects_and_their_autosaves() {
+        let s = store();
+        for path in ["/Edit.ECPROJX", "/Aha Parallax Auto-Save/Edit auto-save 1.ecprojx", "/clip.mp4"] {
+            s.put_file(path, Arc::from([1_u8]), true);
+        }
+        assert_eq!(s.clear_kind(FileKind::Media), (1, 1));
+        assert!(s.file("/Edit.ECPROJX").is_some());
+        assert!(s.file("/Aha Parallax Auto-Save/Edit auto-save 1.ecprojx").is_some());
+        assert!(s.file("/clip.mp4").is_none());
     }
 
     #[test]

@@ -83,7 +83,7 @@ pub fn open_after_consent(app: &mut EffectcraftApp, open: impl FnOnce(&mut Effec
     if let Err(error) = check_pending_write(app, "file.open") {
         app.ui.status = error;
     } else if app.dialog_state.unsaved.command.is_some() {
-        app.ui.status = "Answer the open save prompt before dropping another project.".into();
+        app.ui.status = "Answer the save prompt before opening another project.".into();
     } else if ask(app, "file.open", &json!({})) {
         app.hooks.dropped_project = Some((app.session.script_ui.project_epoch, Box::new(open)));
     } else {
@@ -228,7 +228,7 @@ fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
     let drop_open = app.hooks.dropped_project.take();
     #[cfg(target_arch = "wasm32")]
     if drop_open.as_ref().is_some_and(|(epoch, _)| *epoch != app.session.script_ui.project_epoch) {
-        app.ui.status = "The project changed while Open was pending. Drop the files again.".into();
+        app.ui.status = "The project changed while Open was pending. Choose the files again.".into();
         return;
     }
     let finish = move |app: &mut EffectcraftApp, ctx: &egui::Context| {

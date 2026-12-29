@@ -106,7 +106,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_never_touches_the_baseline_or_media() {
+    fn a_pending_batch_does_not_touch_the_baseline_or_media() {
         let mut app = Fake::default();
         app.files.insert("/same.project".into(), 1);
         let batch = split(vec![2, 3], |n| *n == 2).unwrap();

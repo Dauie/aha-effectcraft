@@ -285,7 +285,7 @@ pub fn register_media(pool: &effectcraft_media::MediaPool) -> usize {
     let mut n = 0;
     for (path, _, _, persisted) in STORE.files() {
         if persisted
-            && !path.to_ascii_lowercase().ends_with(".ecproj")
+            && !crate::store::is_project_file(&path)
             && let Some(d) = STORE.file(&path)
         {
             pool.add_bytes(&path, d);

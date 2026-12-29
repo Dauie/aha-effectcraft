@@ -49,12 +49,19 @@ pub fn page_url(rel: &str) -> String {
 
 thread_local! {
     static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+    static AFTER_TICK: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
     static CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
 }
 
 /// Run `f` on the UI thread at the next frame.
 pub fn post(f: impl FnOnce(&mut EffectcraftApp) + 'static) {
     ACTIONS.with(|a| a.borrow_mut().push(Box::new(f)));
+    repaint();
+}
+
+/// Run after queued input and commands have updated the project, even during a logic-only frame.
+pub(crate) fn post_after_tick(f: impl FnOnce(&mut EffectcraftApp) + 'static) {
+    AFTER_TICK.with(|a| a.borrow_mut().push(Box::new(f)));
     repaint();
 }
 
@@ -65,21 +72,6 @@ pub fn repaint() {
             c.request_repaint();
         }
     });
-}
-
-/// Open a project or import media from table paths (picked or dropped files).
-pub(crate) fn open_or_import(app: &mut EffectcraftApp, paths: Vec<String>) {
-    let (projects, media): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".ecproj"));
-    if let Some(p) = projects.last() {
-        if let Err(error) = effectcraft_ui_egui::panels::unsaved::check_pending_write(app, "file.open") {
-            app.ui.status = error;
-            return;
-        }
-        if let Err(error) = app.session.execute("file.open", json!({"path": p})) {
-            app.ui.status = error.to_string();
-        }
-    }
-    import_paths(app, media);
 }
 
 fn import_paths(app: &mut EffectcraftApp, media: Vec<String>) {
@@ -100,7 +92,7 @@ struct DropIntake<'a>(&'a mut EffectcraftApp);
 impl crate::browser_drop::Intake for DropIntake<'_> {
     type Bytes = Arc<[u8]>;
     type Media = files::PickedBytes;
-    type Opened = serde_json::Value;
+    type Opened = String;
     type Error = effectcraft_engine::EngineError;
 
     fn occupied(&self, path: &str) -> bool {
@@ -110,7 +102,7 @@ impl crate::browser_drop::Intake for DropIntake<'_> {
         files::STORE.put_file(path, bytes.clone(), false);
     }
     fn open(&mut self, path: &str) -> Result<Self::Opened, Self::Error> {
-        self.0.session.execute("file.open", json!({"path": path}))
+        self.0.session.execute("file.open", json!({"path": path})).map(|_| path.to_owned())
     }
     fn discard_stage(&mut self, path: &str) {
         files::STORE.remove_file(path);
@@ -123,23 +115,37 @@ impl crate::browser_drop::Intake for DropIntake<'_> {
     }
 }
 
-/// No project bytes or companion media enter the table until consent and a successful Open.
-fn open_dropped(app: &mut EffectcraftApp, files: Vec<files::PickedBytes>) {
+/// A project from a picker, drop or page request stays outside durable storage until the
+/// unsaved-work decision and a successful engine Open. A name collision opens a new copy.
+pub(crate) fn ingest(app: &mut EffectcraftApp, read: Result<Vec<files::PickedBytes>, String>, reply: impl FnOnce(Result<String, String>) + 'static) {
     use crate::browser_drop::{self, Batch};
 
-    match browser_drop::split(files, |(name, _)| {
-        name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("ecproj") || ext.eq_ignore_ascii_case("ecprojx"))
-    }) {
-        Ok(Batch::Media(media)) => import_paths(app, files::keep_footage(media)),
+    let batch = read.and_then(|files| browser_drop::split(files, |(name, _)| crate::store::is_project_file(name)).map_err(str::to_owned));
+    match batch {
+        Ok(Batch::Media(media)) => {
+            let paths = files::keep_footage(media);
+            let first = paths.first().cloned().unwrap_or_default();
+            import_paths(app, paths);
+            reply(Ok(first));
+        }
         Ok(Batch::Open { project: (name, bytes), media }) => {
             effectcraft_ui_egui::panels::unsaved::open_after_consent(app, move |app| {
-                if let Err(error) = browser_drop::open(&mut DropIntake(app), "", &name, &bytes, media) {
-                    app.ui.status = error.to_string();
+                let result = browser_drop::open(&mut DropIntake(app), "", &name, &bytes, media).map_err(|error| error.to_string());
+                if let Err(error) = &result {
+                    app.ui.status = error.clone();
                 }
+                reply(result);
             });
         }
-        Err(error) => app.ui.status = error.into(),
+        Err(error) => {
+            app.ui.status = error.clone();
+            reply(Err(error));
+        }
     }
+}
+
+fn post_intake(read: Result<Vec<files::PickedBytes>, String>) {
+    post(move |app| ingest(app, read, |_| {}));
 }
 
 /// The eframe app: the shared UI plus the browser host's per-frame duties.
@@ -169,7 +175,7 @@ impl WebApp {
 
 impl eframe::App for WebApp {
     /// Take dropped files out of `raw_input` before eframe can replay them on a hidden tab, read them asynchronously
-    /// through `open_or_import`, then run the shared app's input hook.
+    /// through the shared intake, then run the shared app's input hook.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         // Files dropped on the page are input: read them here, where the browser's drop event is
         // still the current pass's, not from a later (possibly logic-only) tick.
@@ -180,12 +186,7 @@ impl eframe::App for WebApp {
         let dropped_files = std::mem::take(&mut raw_input.dropped_files);
         let dropped: Vec<web_sys::File> = dropped_files.iter().filter_map(|f| f.web_file().cloned()).collect();
         if !dropped.is_empty() {
-            files::read_drop(dropped, |read| {
-                post(move |app| match read {
-                    Ok(files) => open_dropped(app, files),
-                    Err(error) => app.ui.status = error,
-                })
-            });
+            files::read_picked(dropped, post_intake);
         }
         self.app.raw_input_hook(ctx, raw_input);
     }
@@ -199,6 +200,10 @@ impl eframe::App for WebApp {
             f(&mut self.app);
         }
         self.app.tick(ctx, frame);
+        let actions = AFTER_TICK.with(|a| std::mem::take(&mut *a.borrow_mut()));
+        for f in actions {
+            f(&mut self.app);
+        }
         // eframe on the web ignores `ViewportCommand::Title`: the tab title follows the open document here.
         if self.app.window_title() != self.document_title {
             self.document_title = self.app.window_title().to_owned();
@@ -285,14 +290,14 @@ pub fn session() -> Session {
 fn install_hooks(app: &mut EffectcraftApp) {
     app.hooks.pick_files = Some(Box::new(|exts: &[&str]| {
         let accept = exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",");
-        if let Err(e) = files::pick(&accept, true, |paths| post(move |app| open_or_import(app, paths))) {
+        if let Err(e) = files::pick(&accept, true, post_intake) {
             log::warn!("file picker: {e:?}");
         }
         // the import happens when the browser hands over the files
         Vec::new()
     }));
     app.hooks.pick_open_project = Some(Box::new(|| {
-        if let Err(e) = files::pick(".ecproj", false, |paths| post(move |app| open_or_import(app, paths))) {
+        if let Err(e) = files::pick(".ecproj,.ecprojx", false, post_intake) {
             log::warn!("file picker: {e:?}");
         }
         None

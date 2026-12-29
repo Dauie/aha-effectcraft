@@ -253,8 +253,8 @@ pub fn zip_store(entries: &[(String, Arc<[u8]>)]) -> Vec<u8> {
     out
 }
 
-/// Show the browser's file picker; `then` gets the picked files' table paths once they are read.
-pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Vec<String>) + 'static) -> Result<(), JsValue> {
+/// Show the browser's file picker; no file enters the table before the intake decision.
+pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Result<Vec<PickedBytes>, String>) + 'static) -> Result<(), JsValue> {
     let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
     let input: web_sys::HtmlInputElement = doc.create_element("input")?.dyn_into()?;
     input.set_type("file");
@@ -263,7 +263,7 @@ pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Vec<String>) + 'stat
     let inp = input.clone();
     let on_change = Closure::once_into_js(move || {
         let Some(list) = inp.files() else { return };
-        read_files((0..list.length()).filter_map(|i| list.get(i)).collect(), then);
+        read_picked((0..list.length()).filter_map(|i| list.get(i)).collect(), then);
     });
     input.add_event_listener_with_callback("change", on_change.unchecked_ref())?;
     input.click();
@@ -272,20 +272,20 @@ pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Vec<String>) + 'stat
 
 pub type PickedBytes = (String, Arc<[u8]>);
 
-/// Read a whole drop without touching the table. A partial read is not an Open request.
-pub fn read_drop(dropped: Vec<web_sys::File>, then: impl FnOnce(Result<Vec<PickedBytes>, String>) + 'static) {
+/// Read a whole selection or drop without touching the table. A partial read cannot open a project.
+pub fn read_picked(picked: Vec<web_sys::File>, then: impl FnOnce(Result<Vec<PickedBytes>, String>) + 'static) {
     wasm_bindgen_futures::spawn_local(async move {
         let mut names = std::collections::BTreeSet::new();
-        for file in &dropped {
+        for file in &picked {
             let name = file.name();
             if !names.insert(name.clone()) {
-                return then(Err(format!("Two dropped files are named ‘{name}’. Rename one or import them separately.")));
+                return then(Err(format!("Two files are named ‘{name}’. Rename one or import them separately.")));
             }
         }
         let mut staged = Vec::new();
-        for file in dropped {
+        for file in picked {
             let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
-                return then(Err(format!("Could not read {}. Drop the files again.", file.name())));
+                return then(Err(format!("Could not read {}. Choose the files again.", file.name())));
             };
             staged.push((file.name(), js_sys::Uint8Array::new(&buf).to_vec().into()));
         }
@@ -310,32 +310,4 @@ pub fn keep_footage(named: Vec<PickedBytes>) -> Vec<String> {
         .collect();
     crate::storage::request_after_edit();
     paths
-}
-
-/// Read browser files into the table (asynchronously); `then` gets their table paths. Footage never
-/// replaces other footage of the same name ([`Store::free_folder`]).
-pub fn read_files(picked: Vec<web_sys::File>, then: impl FnOnce(Vec<String>) + 'static) {
-    wasm_bindgen_futures::spawn_local(async move {
-        let mut read: Vec<(String, Arc<[u8]>)> = Vec::new();
-        for f in picked {
-            match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
-                Ok(buf) => read.push((path_for(&f.name()), js_sys::Uint8Array::new(&buf).to_vec().into())),
-                Err(e) => log::warn!("cannot read {}: {e:?}", f.name()),
-            }
-        }
-        let (projects, media): (Vec<_>, Vec<_>) = read.into_iter().partition(|(p, _)| p.to_ascii_lowercase().ends_with(".ecproj"));
-        let has_footage = !media.is_empty();
-        let named: Vec<(String, Arc<[u8]>)> = media.into_iter().map(|(p, d)| (p.trim_start_matches('/').to_string(), d)).collect();
-        let folder = STORE.free_folder(&named);
-        let files = projects.into_iter().chain(named.into_iter().map(|(n, d)| (format!("{folder}/{n}"), d)));
-        let mut paths = Vec::new();
-        for (path, data) in files {
-            put(&path, data);
-            paths.push(path);
-        }
-        then(paths);
-        if has_footage {
-            crate::storage::request_after_edit();
-        }
-    });
 }

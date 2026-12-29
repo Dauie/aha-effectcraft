@@ -659,9 +659,9 @@ export function browseCanPickFolder() {
 }
 
 /// Ask for a folder; resolves with {name, entries: [{path, dir, size, modified}]}.
-export async function browsePickFolder() {
+export async function browsePickFolder(remember) {
   const handle = await self.showDirectoryPicker({ id: "effectcraft-media", mode: "read" });
-  return openFolder(handle, true);
+  return openFolder(handle, remember === true);
 }
 
 /// Folders opened on earlier visits: [{name, granted, entries?}] (entries when access is granted).
@@ -695,8 +695,9 @@ export async function browseReconnect(name) {
 }
 
 /// Forget a remembered folder.
-export async function browseForget(name) {
+export async function browseForget(name, remember) {
   folders.delete(name);
+  if (remember !== true) return;
   try {
     const db = await handlesDb();
     await write(db, "folders", (s) => s.delete(name));
@@ -765,14 +766,23 @@ export function showDeviceLost(message, kept) {
   reload.textContent = "Reload";
   reload.onclick = async () => {
     reload.disabled = true;
+    let timeout;
     try {
-      await self.effectcraft.flush();
+      if (kept) {
+        await Promise.race([
+          self.effectcraft.prepareReload(),
+          new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("the editor did not finish the backup")), 10000); }),
+        ]);
+      } else {
+        await self.effectcraft.flush();
+      }
     } catch (e) {
-      text.textContent = `Writing to browser storage failed (${e?.message || e}). Save the project, or reload anyway and lose the changes.`;
-      reload.textContent = "Reload Anyway";
+      text.textContent = `Writing to browser storage failed (${e?.message || e}). Save the project, or reload and accept the browser's warning.`;
+      reload.textContent = "Try Reload Again";
       reload.disabled = false;
-      reload.onclick = () => reloadPage(true);
       return;
+    } finally {
+      clearTimeout(timeout);
     }
     reloadPage(kept);
   };

@@ -24,13 +24,13 @@ extern "C" {
     #[wasm_bindgen(js_name = browseCanPickFolder)]
     fn can_pick_folder() -> bool;
     #[wasm_bindgen(js_name = browsePickFolder)]
-    fn pick_folder() -> js_sys::Promise;
+    fn pick_folder(remember: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_name = browseRestore)]
     fn restore_folders() -> js_sys::Promise;
     #[wasm_bindgen(js_name = browseReconnect)]
     fn reconnect(name: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_name = browseForget)]
-    fn forget(name: &str) -> js_sys::Promise;
+    fn forget(name: &str, remember: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_name = browseRead)]
     fn read(path: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_name = browsePickFiles)]
@@ -230,7 +230,7 @@ impl Browser for WebBrowser {
                 if !can_pick_folder() {
                     return Err("this browser cannot open folders (use Add Files… or Upload Folder…)".into());
                 }
-                spawn(pick_folder(), "Open Folder", |app, v| {
+                spawn(pick_folder(crate::persist::durable()), "Open Folder", |app, v| {
                     if let Some(n) = add_folder(&v) {
                         go(app, &format!("{FOLDERS}/{n}"));
                     }
@@ -292,7 +292,7 @@ impl Browser for WebBrowser {
                     return Ok(json!({"pending": true}));
                 }
                 if let Some(name) = id.strip_prefix("forget:") {
-                    let _ = forget(name);
+                    let _ = forget(name, crate::persist::durable());
                     let mut st = state();
                     st.open.retain(|n| n != name);
                     st.disconnected.retain(|n| n != name);

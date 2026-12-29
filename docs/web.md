@@ -285,9 +285,9 @@ frame later). On WebGL2, or without a usable adapter, everything renders on the 
 If the page's WebGPU device is lost (a driver reset, the browser reclaiming the GPU), the canvas
 can't show anything new, while the project stays open and commands keep working. The page then
 covers the canvas with a notice (`showDeviceLost` in `js/host.js`) offering **Save Project** (a
-download) and **Reload**, which first writes pending changes to browser storage
-(`effectcraft.flush()`) so the session comes back after the reload; when the write fails it says
-so and offers **Reload Anyway**.
+download or a browser picker write) and **Reload**. When this tab keeps its session in browser
+storage, Reload records the current project and waits for that snapshot to reach storage before
+reloading. If the backup fails, the page stays open and the browser's leave warning remains active.
 
 **GPU effects run in the frame workers.** A browser never lets JavaScript (or wasm) wait for a GPU
 readback, not even in a worker: a buffer maps only once the thread returns to its event loop.
@@ -413,7 +413,7 @@ with the method's `result`, errors reject with the message.
 | `effectcraft.commands()` / `effectcraft.inspect()` | `engine.commands` / `ui.inspect` |
 | `effectcraft.renderFrame(params)` | `render.frame` with `base64: true`: `{comp, time, width, height, png}` |
 | `effectcraft.screenshot(params)` | `ui.screenshot`; without `path` the PNG comes back inline as `png` (base64) |
-| `effectcraft.addFile(fileOrUrl, name?)` | put a `File`/`Blob` (or fetched URL) into the file table (stored) and open (`.ecproj`) or import it; resolves with its path |
+| `effectcraft.addFile(fileOrUrl, name?)` | import a `File`/`Blob` (or fetched URL); for `.ecproj` and `.ecprojx`, ask about unsaved work and store a separate copy only once it opens. Resolves with the actual path, rejects if Open is cancelled or fails |
 | `effectcraft.files()` / `effectcraft.readFile(path)` | the file table `[{path, size}]` / a file's bytes (`Uint8Array`), e.g. a render |
 | `effectcraft.saveToBrowser(path?)` | save the project to browser storage without downloading it (default: its path, or `/<name>.ecproj`); resolves with `{path, bytes}` |
 | `effectcraft.listStored()` | `{backend, usage, quota, persisted, pending, files: [{path, size, modified}], config: [name]}` |

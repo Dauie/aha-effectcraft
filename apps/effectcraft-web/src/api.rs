@@ -103,15 +103,43 @@ pub fn read_file(path: String) -> JsValue {
     crate::files::get(&path).map(|d| js_sys::Uint8Array::from(&d[..]).into()).unwrap_or(JsValue::UNDEFINED)
 }
 
-/// Put bytes into the file table under `/<name>` and open (`.ecproj`) or import them. Resolves
-/// with the table path.
+/// The unsaved-work prompt owns this reply. If it drops the request, settle the page promise
+/// without opening or persisting anything.
+struct IntakeReply(Option<js_sys::Function>);
+
+impl Drop for IntakeReply {
+    fn drop(&mut self) {
+        if let Some(reject) = self.0.take() {
+            let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("Open cancelled."));
+        }
+    }
+}
+
+/// Open a project or import media using the same path as a file selected in the editor.
+/// Resolves with the actual table path, including any collision suffix.
 #[wasm_bindgen(js_name = addFile)]
-pub fn add_file(name: String, data: js_sys::Uint8Array) -> String {
-    let path = crate::files::path_for(&name);
-    crate::files::put(&path, data.to_vec().into());
-    let p = path.clone();
-    crate::post(move |app| crate::open_or_import(app, vec![p]));
-    path
+pub fn add_file(name: String, data: js_sys::Uint8Array) -> js_sys::Promise {
+    let name = crate::files::path_for(&name).trim_start_matches('/').to_owned();
+    let bytes: std::sync::Arc<[u8]> = data.to_vec().into();
+    js_sys::Promise::new(&mut |resolve, reject| {
+        let files = vec![(name.clone(), bytes.clone())];
+        let mut settled = IntakeReply(Some(reject.clone()));
+        crate::post(move |app| {
+            crate::app::ingest(app, Ok(files), move |result| {
+                let reject = settled.0.take();
+                match result {
+                    Ok(path) => {
+                        let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str(&path));
+                    }
+                    Err(error) => {
+                        if let Some(reject) = reject {
+                            let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error));
+                        }
+                    }
+                }
+            });
+        });
+    })
 }
 
 /// Backend and build facts.
@@ -224,6 +252,38 @@ pub fn remove_stored(path: String) -> bool {
 #[wasm_bindgen]
 pub fn flush() -> js_sys::Promise {
     crate::persist::flushed()
+}
+
+/// Force a current recovery snapshot before the graphics-loss screen permits a reload without
+/// the browser's leave warning. A normal flush only drains writes already queued.
+#[wasm_bindgen(js_name = prepareReload)]
+pub fn prepare_reload() -> js_sys::Promise {
+    js_sys::Promise::new(&mut |resolve, reject| crate::app::post_after_tick(move |app| backup_for_reload(app, resolve, reject)))
+}
+
+fn backup_for_reload(app: &effectcraft_ui_egui::EffectcraftApp, resolve: js_sys::Function, reject: js_sys::Function) {
+    let can_back_up = |app: &effectcraft_ui_egui::EffectcraftApp| crate::persist::durable() && !app.hooks.browser_project_save_pending;
+    if !can_back_up(app) {
+        let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("The project cannot be backed up right now."));
+        return;
+    }
+    let key = |s: &effectcraft_engine::Session| (s.script_ui.project_epoch, s.revision, s.path.clone(), s.is_dirty());
+    let backing_up = key(&app.session);
+    crate::persist::snapshot(&app.session, app.now(), 0.0);
+    let flushed = crate::persist::flushed();
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(error) = wasm_bindgen_futures::JsFuture::from(flushed).await {
+            let _ = reject.call1(&JsValue::NULL, &error);
+            return;
+        }
+        crate::app::post_after_tick(move |app| {
+            if !can_back_up(app) || backing_up != key(&app.session) {
+                backup_for_reload(app, resolve, reject);
+            } else {
+                let _ = resolve.call0(&JsValue::NULL);
+            }
+        });
+    });
 }
 
 /// Settle the promises whose replies arrived (called every frame).

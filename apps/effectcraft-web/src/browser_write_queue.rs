@@ -248,7 +248,7 @@ fn written_names(intent: Intent, requested: String, chosen: String) -> (String, 
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use super::*;
+    use super::{Destination, Error, Finish, Intent, Ledger, Outcome, Request, SaveMode, extension, written_names};
     use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
     use std::{cell::RefCell, rc::Rc};
     use wasm_bindgen::{JsCast, JsValue};
