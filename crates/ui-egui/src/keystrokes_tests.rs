@@ -2,8 +2,7 @@
 //!
 //! The seeded checks exercise pacing, not changes to native input semantics. Named exceptions:
 //! `a_physical_hold_survives_two_idle_frames_but_pacing_does_not` keeps hold state;
-//! `distinct_key_only_steps_still_have_their_own_frames` and
-//! `a_shortcut_keeps_its_modifiers_and_its_clipboard` keep key-only grouping;
+//! The non-text and clipboard controls pin the original co-batches;
 //! `a_waiting_shortcut_is_released_with_its_cmd_key` covers the intentional synthetic release.
 use super::*;
 use egui::{Context, Id, Modifiers, RawInput, TextEdit};
@@ -61,10 +60,165 @@ fn split(keys: &mut Keystrokes, events: &mut Vec<Event>, place: Place, new_field
     more
 }
 
+fn primary(pos: egui::Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
 fn click() -> Vec<Event> {
     let pos = egui::pos2(150.0, 250.0);
-    let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    vec![Event::PointerMoved(pos), button(true), button(false)]
+    vec![Event::PointerMoved(pos), primary(pos, true), primary(pos, false)]
+}
+
+fn chord(k: Key) -> Vec<Event> {
+    let ctrl = Modifiers::CTRL;
+    vec![Event::ModifiersChanged(ctrl), key(k, true, ctrl), key(k, false, ctrl), Event::ModifiersChanged(Modifiers::NONE)]
+}
+
+#[test]
+fn a_click_and_an_arrow_share_the_original_frame_in_both_orders() {
+    let arrow = press(Key::ArrowRight);
+    for events in [[click(), arrow.clone()].concat(), [arrow, click()].concat()] {
+        assert_eq!(frames(&events, Place::Keys), [events]);
+    }
+}
+
+#[test]
+fn a_drag_escape_and_release_share_the_original_frame_in_both_orders() {
+    let (from, to) = (egui::pos2(150.0, 250.0), egui::pos2(150.0, 270.0));
+    let drag = vec![Event::PointerMoved(from), primary(from, true), Event::PointerMoved(to)];
+    let release = vec![primary(to, false)];
+    let escape = press(Key::Escape);
+    for events in [[drag.clone(), escape.clone(), release.clone()].concat(), [drag, release, escape].concat()] {
+        assert_eq!(frames(&events, Place::Keys), [events]);
+    }
+}
+
+#[test]
+fn shortcuts_and_focus_changes_stay_on_their_side_of_typed_text() {
+    for text_first in [false, true] {
+        let letters = typed("ax", text_first).concat();
+        for action in [chord(Key::A), press(Key::Tab), click()] {
+            for text_before_action in [false, true] {
+                let all = if text_before_action { [letters.clone(), action.clone()].concat() } else { [action.clone(), letters.clone()].concat() };
+                let expected = if text_before_action && action == chord(Key::A) {
+                    // While typing, the neutral modifier edge gets its own pass, as on the old splitter.
+                    let edge = action.len() - 1;
+                    vec![letters.clone(), action[..edge].to_vec(), action[edge..].to_vec()]
+                } else if text_before_action {
+                    vec![letters.clone(), action.clone()]
+                } else if action == chord(Key::A) {
+                    // The neutral modifier state goes with the following input, not the Ctrl+A chord.
+                    let edge = action.len() - 1;
+                    vec![action[..edge].to_vec(), [action[edge..].to_vec(), letters.clone()].concat()]
+                } else {
+                    // Tab or click can close the old field; keep its one empty handoff pass.
+                    vec![action.clone(), Vec::new(), letters.clone()]
+                };
+                assert_eq!(frames(&all, Place::Field), expected, "text before action: {text_before_action}, text before physical key: {text_first}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_click_and_its_arrow_do_not_split_after_text() {
+    let letters = typed("ax", true).concat();
+    let click_arrow = [click(), press(Key::ArrowRight)].concat();
+    let events = [letters.clone(), click_arrow.clone()].concat();
+    assert_eq!(frames(&events, Place::Keys), [letters.clone(), click_arrow.clone()]);
+
+    let mut keys = Keystrokes::default();
+    let mut sent = Vec::new();
+    for (pass, expected) in [letters, click_arrow].into_iter().enumerate() {
+        let mut raw = expected.clone();
+        assert!(!split(&mut keys, &mut raw, Place::Keys, false, pass as u64));
+        assert_eq!(raw, expected, "the same grouping when the text was in the preceding pass");
+        sent.extend(raw);
+    }
+    assert_eq!(sent, events);
+}
+
+#[test]
+fn a_later_click_and_escape_cannot_overtake_waiting_text() {
+    let click_arrow = [click(), press(Key::ArrowRight)].concat();
+    let letters = typed("ax", false).concat();
+    let click_escape = [click(), press(Key::Escape)].concat();
+    let expected = [click_arrow.clone(), Vec::new(), Vec::new(), letters.clone(), click_escape.clone()];
+    assert_eq!(frames(&expected.concat(), Place::Keys), expected);
+
+    let mut keys = Keystrokes::default();
+    let mut delivered = Vec::new();
+    let incoming = [[click_arrow, letters].concat(), click_escape, Vec::new(), Vec::new(), Vec::new()];
+    let original = incoming.concat();
+    for (pass, (mut raw, want)) in incoming.into_iter().zip(expected).enumerate() {
+        assert_eq!(split(&mut keys, &mut raw, Place::Keys, false, pass as u64), pass < 4);
+        assert_eq!(raw, want, "frame {pass}");
+        delivered.extend(raw);
+    }
+    assert_eq!(delivered, original);
+}
+
+#[test]
+fn a_text_free_prefix_keeps_its_strongest_opener() {
+    let letters = typed("ax", true).concat();
+    for (prefix, place) in [
+        ([click(), press(Key::End)].concat(), Place::Keys),
+        ([press(Key::Tab), press(Key::ArrowRight)].concat(), Place::Keys),
+        ([chord(Key::F), press(Key::ArrowRight)].concat(), Place::Field),
+    ] {
+        let all = [prefix.clone(), letters.clone()].concat();
+        assert_eq!(frames(&all, place), [prefix, Vec::new(), Vec::new(), letters.clone()]);
+    }
+}
+
+#[test]
+fn a_canvas_space_starts_no_frame_of_its_own_when_it_leads_typed_text() {
+    for text_first in [false, true] {
+        let click = click();
+        let letters = typed(" x", text_first).concat();
+        let all = [click.clone(), letters.clone()].concat();
+        assert_eq!(frames(&all, Place::Keys), [click, Vec::new(), Vec::new(), letters]);
+
+        let space = typed(" ", text_first).concat();
+        let select_all = chord(Key::A);
+        let all = [select_all.clone(), space.clone()].concat();
+        let edge = select_all.len() - 1;
+        let want = [select_all[..edge].to_vec(), [select_all[edge..].to_vec(), space.clone()].concat()];
+        for place in [Place::Field, Place::Cells, Place::Entry] {
+            assert_eq!(frames(&all, place), want);
+        }
+        let all = [space, press(Key::Enter)].concat();
+        assert_eq!(frames(&all, Place::Keys), [all]);
+    }
+}
+
+#[test]
+fn clipboard_flushes_text_shift_arrow_and_cut_together_in_callback_order() {
+    let letters = typed("ax", true).concat();
+    let tail = [shifted(Key::ArrowRight), vec![Event::Cut]].concat();
+    for waiting in [false, true] {
+        let ctx = Context::default();
+        let mut keys = Keystrokes::default();
+        let mut delivered = Vec::new();
+        let mut incoming = letters.clone();
+        if waiting {
+            let tab = press(Key::Tab);
+            let mut raw = RawInput { events: [tab.clone(), letters.clone()].concat(), ..Default::default() };
+            keys.hand_over(&ctx, &mut raw, Place::Keys);
+            assert_eq!(raw.events, tab);
+            assert!(!keys.waiting.is_empty());
+            delivered.extend(raw.events.iter().cloned());
+            ctx.run_ui(raw, |_| {}).textures_delta.clear();
+            incoming.clear();
+        }
+        let mut raw = RawInput { events: [incoming, tail.clone()].concat(), ..Default::default() };
+        keys.hand_over_clipboard(&ctx, &mut raw);
+        assert_eq!(raw.events, [letters.clone(), tail.clone()].concat(), "waiting prefix: {waiting}");
+        assert!(keys.waiting.is_empty());
+        delivered.extend(raw.events);
+        let prefix = if waiting { press(Key::Tab) } else { Vec::new() };
+        assert_eq!(delivered, [prefix, letters.clone(), tail.clone()].concat());
+    }
 }
 
 #[test]
@@ -237,26 +391,34 @@ fn a_held_key_does_not_run_on() {
         assert_eq!(frames(&vec![key(k, true, Modifiers::NONE); 9], Place::Field).len(), 1, "{k:?}");
     }
     let arrows = vec![key(Key::ArrowDown, true, Modifiers::NONE); 3];
-    assert_eq!(frames(&arrows, Place::Entry).len(), 3, "the first one closes the cell");
+    // An idle, text-free batch keeps the original input; after text, arrows are still paced.
+    assert_eq!(frames(&arrows, Place::Entry), [arrows.clone()]);
+    let typing = [vec![text("x")], arrows].concat();
+    assert_eq!(frames(&typing, Place::Entry).iter().filter(|f| !f.is_empty()).count(), 4, "the first arrow after text closes the cell");
     let held = vec![[text("x"), key(Key::X, true, Modifiers::NONE)]; 9].concat();
     assert_eq!(frames(&held, Place::Cells).len(), 1);
     assert_eq!(frames(&typed("xx", true).concat(), Place::Cells).len(), 2, "pressed twice");
-    assert_eq!(frames(&typed("<<", true).concat(), Place::Field).len(), 2, "pressed twice");
+    // Two idle key-only taps stay together; within typing, preserve the separate editing steps.
+    let taps = typed("<<", true).concat();
+    assert_eq!(frames(&taps, Place::Field), [taps.clone()]);
+    assert_eq!(frames(&[vec![text("x")], taps].concat(), Place::Field).len(), 3);
 }
 
 #[test]
-fn distinct_key_only_steps_still_have_their_own_frames() {
-    let backspace = press(Key::Backspace);
-    let taps = [backspace.clone(), backspace];
-    assert_eq!(frames(&taps.concat(), Place::Field), taps);
-    let steps = [press(Key::Tab), press(Key::Enter)];
-    assert_eq!(frames(&steps.concat(), Place::Keys), steps);
+fn key_only_steps_keep_the_original_frame() {
+    // These commands had no typing to pace; the original saw each pair in one frame.
+    for (a, b) in [(press(Key::Tab), press(Key::Enter)), (chord(Key::A), press(Key::Delete))] {
+        for batch in [[a.clone(), b.clone()].concat(), [b, a].concat()] {
+            assert_eq!(frames(&batch, Place::Keys), [batch]);
+        }
+    }
 }
 
 #[test]
 fn a_shortcut_keeps_its_modifiers_and_its_clipboard() {
     let copy = [key(Key::C, true, Modifiers::CTRL), Event::Copy, key(Key::C, false, Modifiers::CTRL), Event::ModifiersChanged(Modifiers::NONE)];
-    assert_eq!(frames(&copy, Place::Field), [copy[..3].to_vec(), copy[3..].to_vec()]);
+    // With no typing, releasing Ctrl no longer splits a copy's input frame.
+    assert_eq!(frames(&copy, Place::Field), [copy.to_vec()]);
     let cut = [key(Key::Delete, true, Modifiers::SHIFT), Event::Cut];
     assert_eq!(frames(&cut, Place::Keys).len(), 1);
     let paste = [text("a"), Event::Paste("b".into()), key(Key::Enter, true, Modifiers::NONE), Event::Paste("c".into())];

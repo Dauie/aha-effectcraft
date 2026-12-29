@@ -71,6 +71,27 @@ fn edited(h: &Harness<'_, EffectcraftApp>) -> (u64, String, usize, usize) {
 }
 
 #[test]
+fn raw_input_keeps_live_cut_and_viewer_click_batches_together() {
+    for cut in [true, false] {
+        let mut h = harness(app());
+        h.state_mut().show_panel(PanelKind::Composition);
+        h.run_steps(3);
+        let at = rect(&h, "viewer.comp").center();
+        let arrow = |pressed, modifiers| Event::Key { key: Key::ArrowRight, physical_key: Some(Key::ArrowRight), pressed, repeat: false, modifiers };
+        let click = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let events = if cut {
+            vec![Event::Text("x".into()), arrow(true, Modifiers::SHIFT), arrow(false, Modifiers::SHIFT), Event::Cut]
+        } else {
+            vec![Event::PointerMoved(at), click(true), click(false), arrow(true, Modifiers::NONE), arrow(false, Modifiers::NONE)]
+        };
+        let ctx = h.ctx.clone();
+        let mut raw = egui::RawInput { events: events.clone(), ..Default::default() };
+        eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
+        assert_eq!(raw.events, events, "the raw hook delivers the whole batch now and in order (cut={cut})");
+    }
+}
+
+#[test]
 fn type_tool_skips_hidden_and_unsoloed_text_layers() {
     for switch in ["video", "solo"] {
         let mut s = Session::default();
