@@ -300,11 +300,14 @@ pub fn keep_footage(named: Vec<PickedBytes>) -> Vec<String> {
         return Vec::new();
     }
     let folder = STORE.free_folder(&named);
-    let paths = named.into_iter().map(|(name, data)| {
-        let path = format!("{folder}/{name}");
-        put(&path, data);
-        path
-    }).collect();
+    let paths = named
+        .into_iter()
+        .map(|(name, data)| {
+            let path = format!("{folder}/{name}");
+            put(&path, data);
+            path
+        })
+        .collect();
     crate::storage::request_after_edit();
     paths
 }

@@ -40,13 +40,7 @@ pub trait Intake {
 
 /// Allocate the path *after* the consent flow (including saving the outgoing project).
 /// The temporary path is visible to the synchronous engine Open, but never persisted until success.
-pub fn open<I: Intake>(
-    intake: &mut I,
-    dir: &str,
-    name: &str,
-    bytes: &I::Bytes,
-    media: Vec<I::Media>,
-) -> Result<I::Opened, I::Error> {
+pub fn open<I: Intake>(intake: &mut I, dir: &str, name: &str, bytes: &I::Bytes, media: Vec<I::Media>) -> Result<I::Opened, I::Error> {
     let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let (stem, ext) = name.rfind('.').map_or((name, ""), |dot| name.split_at(dot));
     let mut path = format!("{dir}/{name}");
@@ -86,16 +80,24 @@ mod tests {
         type Media = u8;
         type Opened = ();
         type Error = &'static str;
-        fn occupied(&self, path: &str) -> bool { self.files.contains_key(path) }
-        fn stage(&mut self, path: &str, bytes: &u8) { self.files.insert(path.into(), *bytes); }
+        fn occupied(&self, path: &str) -> bool {
+            self.files.contains_key(path)
+        }
+        fn stage(&mut self, path: &str, bytes: &u8) {
+            self.files.insert(path.into(), *bytes);
+        }
         fn open(&mut self, path: &str) -> Result<(), &'static str> {
             let b = self.files[path];
             assert!(!self.durable.contains_key(path));
-            if b == 0 { return Err("corrupt project"); }
+            if b == 0 {
+                return Err("corrupt project");
+            }
             self.active = Some(b);
             Ok(())
         }
-        fn discard_stage(&mut self, path: &str) { self.files.remove(path); }
+        fn discard_stage(&mut self, path: &str) {
+            self.files.remove(path);
+        }
         fn opened(&mut self, path: &str, bytes: &u8, media: Vec<u8>) {
             assert_eq!(self.active, Some(*bytes));
             self.durable.insert(path.into(), *bytes);

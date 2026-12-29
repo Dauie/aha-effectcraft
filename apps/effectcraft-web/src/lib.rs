@@ -32,15 +32,13 @@ pub mod api;
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
-mod browser_drop;
-#[cfg(any(target_arch = "wasm32", test))]
-mod browser_write_queue;
-#[cfg(target_arch = "wasm32")]
-mod project_save;
-#[cfg(target_arch = "wasm32")]
 pub mod audio;
 #[cfg(target_arch = "wasm32")]
 pub mod browse;
+#[cfg(target_arch = "wasm32")]
+mod browser_drop;
+#[cfg(any(target_arch = "wasm32", test))]
+mod browser_write_queue;
 #[cfg(target_arch = "wasm32")]
 pub mod config_file;
 #[cfg(target_arch = "wasm32")]
@@ -51,6 +49,8 @@ pub mod files;
 pub mod frames;
 #[cfg(target_arch = "wasm32")]
 pub mod persist;
+#[cfg(target_arch = "wasm32")]
+mod project_save;
 #[cfg(target_arch = "wasm32")]
 pub mod storage;
 #[cfg(target_arch = "wasm32")]

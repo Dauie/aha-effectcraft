@@ -40,52 +40,70 @@ pub fn submit(app: &mut EffectcraftApp, command: &str, requested: Option<&str>, 
     let mode = if reusing { SaveMode::Save } else { SaveMode::SaveAs };
     app.hooks.browser_project_save_pending = true;
     crate::app::hold_for_project_save();
-    browser_write_queue::submit(Request {
-        ticket: epoch, intent: Intent::Save { document: epoch, mode, download_baseline: DownloadBaseline::KeepLastFile },
-        destination: Destination::Pick, name, kind: "Aha Parallax project".into(), bytes,
-    }, |name, bytes| crate::files::download(name, bytes).map_err(|error| format!("{error:?}")), move |epoch, outcome| {
-        crate::post(move |app| {
-            app.hooks.browser_project_save_pending = false;
-            let after = app.hooks.after_browser_project_save.take();
-            let current = app.session.script_ui.project_epoch == epoch;
-            match outcome {
-                Outcome::File { name, suggested_name, displaced } => {
-                    if !current && displaced == Some(app.session.script_ui.project_epoch) {
-                        app.hooks.browser_project_save_name = None;
-                        app.hooks.browser_project_save_mirror = None;
-                        app.session.mark_unsaved();
+    browser_write_queue::submit(
+        Request {
+            ticket: epoch,
+            intent: Intent::Save { document: epoch, mode, download_baseline: DownloadBaseline::KeepLastFile },
+            destination: Destination::Pick,
+            name,
+            kind: "Aha Parallax project".into(),
+            bytes,
+        },
+        |name, bytes| crate::files::download(name, bytes).map_err(|error| format!("{error:?}")),
+        move |epoch, outcome| {
+            crate::post(move |app| {
+                app.hooks.browser_project_save_pending = false;
+                let after = app.hooks.after_browser_project_save.take();
+                let current = app.session.script_ui.project_epoch == epoch;
+                match outcome {
+                    Outcome::File { name, suggested_name, displaced } => {
+                        if !current && displaced == Some(app.session.script_ui.project_epoch) {
+                            app.hooks.browser_project_save_name = None;
+                            app.hooks.browser_project_save_mirror = None;
+                            app.session.mark_unsaved();
+                        }
+                        let bytes = delivered.len();
+                        if !current {
+                            reply(Ok(json!({"name": name, "bytes": bytes})));
+                            return;
+                        }
+                        let suggested_path = crate::files::path_for(&name);
+                        let own = mirror.as_ref().map(|(path, version)| (path.as_str(), *version));
+                        let (path, mirror_version) = crate::files::STORE.put_project_copy(&suggested_path, own, delivered);
+                        app.session.browser_file_written(path.clone(), revision, snapshot);
+                        app.hooks.browser_project_save_name = Some((epoch, suggested_name.unwrap_or_else(|| name.clone())));
+                        app.hooks.browser_project_save_mirror = Some((path.clone(), mirror_version));
+                        app.session.toast(format!("Saved {name}"));
+                        crate::storage::request_after_edit();
+                        if !app.session.is_dirty()
+                            && let Some(after) = after
+                        {
+                            after(app);
+                        }
+                        reply(Ok(json!({"path": path, "name": name, "bytes": bytes})));
                     }
-                    let bytes = delivered.len();
-                    if !current {
-                        reply(Ok(json!({"name": name, "bytes": bytes})));
-                        return;
+                    Outcome::Downloaded(name) => {
+                        if current {
+                            app.session.toast(format!("Downloaded {name}"));
+                        }
+                        reply(Ok(json!({"downloaded": name})));
                     }
-                    let suggested_path = crate::files::path_for(&name);
-                    let own = mirror.as_ref().map(|(path, version)| (path.as_str(), *version));
-                    let (path, mirror_version) = crate::files::STORE.put_project_copy(&suggested_path, own, delivered);
-                    app.session.browser_file_written(path.clone(), revision, snapshot);
-                    app.hooks.browser_project_save_name = Some((epoch, suggested_name.unwrap_or_else(|| name.clone())));
-                    app.hooks.browser_project_save_mirror = Some((path.clone(), mirror_version));
-                    app.session.toast(format!("Saved {name}"));
-                    crate::storage::request_after_edit();
-                    if !app.session.is_dirty() && let Some(after) = after { after(app); }
-                    reply(Ok(json!({"path": path, "name": name, "bytes": bytes})));
+                    Outcome::Cancelled => {
+                        if current {
+                            app.ui.status = "Save cancelled.".into();
+                        }
+                        reply(Err("Save cancelled.".into()));
+                    }
+                    Outcome::Failed(error) => {
+                        let message = format!("Couldn't save: {error:?}");
+                        if current {
+                            app.ui.status = message.clone();
+                        }
+                        reply(Err(message));
+                    }
                 }
-                Outcome::Downloaded(name) => {
-                    if current { app.session.toast(format!("Downloaded {name}")); }
-                    reply(Ok(json!({"downloaded": name})));
-                }
-                Outcome::Cancelled => {
-                    if current { app.ui.status = "Save cancelled.".into(); }
-                    reply(Err("Save cancelled.".into()));
-                }
-                Outcome::Failed(error) => {
-                    let message = format!("Couldn't save: {error:?}");
-                    if current { app.ui.status = message.clone(); }
-                    reply(Err(message));
-                }
-            }
-        });
-    });
+            });
+        },
+    );
     Ok(())
 }

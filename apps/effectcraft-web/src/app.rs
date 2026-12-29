@@ -157,8 +157,13 @@ pub struct WebApp {
 
 impl WebApp {
     fn publish_leave_guard(&self) {
-        hold_leave(self.app.session.is_dirty() || self.app.hooks.browser_project_save_pending
-            || self.app.session.is_rendering() || files::outputs_waiting() || persist::writing());
+        hold_leave(
+            self.app.session.is_dirty()
+                || self.app.hooks.browser_project_save_pending
+                || self.app.session.is_rendering()
+                || files::outputs_waiting()
+                || persist::writing(),
+        );
     }
 }
 
@@ -175,10 +180,12 @@ impl eframe::App for WebApp {
         let dropped_files = std::mem::take(&mut raw_input.dropped_files);
         let dropped: Vec<web_sys::File> = dropped_files.iter().filter_map(|f| f.web_file().cloned()).collect();
         if !dropped.is_empty() {
-            files::read_drop(dropped, |read| post(move |app| match read {
-                Ok(files) => open_dropped(app, files),
-                Err(error) => app.ui.status = error,
-            }));
+            files::read_drop(dropped, |read| {
+                post(move |app| match read {
+                    Ok(files) => open_dropped(app, files),
+                    Err(error) => app.ui.status = error,
+                })
+            });
         }
         self.app.raw_input_hook(ctx, raw_input);
     }

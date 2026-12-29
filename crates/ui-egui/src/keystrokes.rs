@@ -144,10 +144,7 @@ fn acts(key: Key) -> bool {
 }
 
 fn moves(key: Key) -> bool {
-    matches!(
-        key,
-        Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End | Key::PageUp | Key::PageDown
-    )
+    matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End | Key::PageUp | Key::PageDown)
 }
 
 fn is_press(event: &Event) -> bool {
@@ -217,14 +214,10 @@ fn first_frame(events: &[Event], place: Place, mut typing: bool, mut field_may_o
         // unless a pending focus change will take this leading space and the letters after it.
         let space = next == Step::Letter(" ");
         if space && place == Place::Keys && field_may_open && last.is_none_or(|l| step(&events[l]) != Some(Step::Letter(" "))) {
-            leading_space = events[at + 1..]
-                .iter()
-                .find(|event| step(event).is_some_and(|s| s != Step::Letter(" ")))
-                .is_some_and(text_payload);
+            leading_space = events[at + 1..].iter().find(|event| step(event).is_some_and(|s| s != Step::Letter(" "))).is_some_and(text_payload);
         }
         // In the ordinary handoff a paste payload may belong to the preceding Ctrl+V or Shift+Insert.
-        let paste_key = next == Step::Chord(Key::V)
-            || matches!(event, Event::Key { key: Key::Insert, pressed: true, modifiers, .. } if modifiers.shift);
+        let paste_key = next == Step::Chord(Key::V) || matches!(event, Event::Key { key: Key::Insert, pressed: true, modifiers, .. } if modifiers.shift);
         let attached_paste = paste_key
             && events[at + 1..].iter().find(|event| step(event).is_some()).is_some_and(|event| matches!(event, Event::Paste(_) | Event::PasteImage(_)));
         let text = text_payload(event) || (space && (place != Place::Keys || leading_space)) || attached_paste;
@@ -301,8 +294,7 @@ impl Keystrokes {
             } || (pacing.left_field && place == Place::Field && !new_field && pacing.idle == 0);
             // A paste can come attached to a chord (Ctrl+V); inspect everything belonging to
             // this step, not just the key that announced it. A lone Space is not a backlog.
-            let text = waiting[first..count].iter().any(text_payload)
-                || (next == Step::Letter(" ") && waiting[count..].iter().any(text_payload));
+            let text = waiting[first..count].iter().any(text_payload) || (next == Step::Letter(" ") && waiting[count..].iter().any(text_payload));
             let settling = new_field && pacing.last_text && pacing.idle == 0 && matches!(next, Step::Act(_));
             if settling || (opening && (text || pacing.text_handoff)) {
                 count = begin(waiting, 0, first);

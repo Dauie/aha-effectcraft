@@ -227,7 +227,9 @@ pub fn invoke(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, params: V
     #[cfg(target_arch = "wasm32")]
     crate::panels::unsaved::check_pending_write(app, id)?;
     #[cfg(target_arch = "wasm32")]
-    if matches!(id, "file.save" | "file.saveAs" | "file.incrementAndSave") && let Some(save) = app.hooks.browser_project_save {
+    if matches!(id, "file.save" | "file.saveAs" | "file.incrementAndSave")
+        && let Some(save) = app.hooks.browser_project_save
+    {
         app.session.check_gate(id, &params)?;
         save(app, id, params.get("path").and_then(Value::as_str))?;
         return Ok(json!({"dialog": id}));

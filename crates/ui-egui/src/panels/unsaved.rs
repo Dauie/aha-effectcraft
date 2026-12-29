@@ -68,7 +68,9 @@ fn ask(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
         return false;
     }
     #[cfg(target_arch = "wasm32")]
-    { app.hooks.dropped_project = None; }
+    {
+        app.hooks.dropped_project = None;
+    }
     app.dialog_state.unsaved.command = Some((id.to_string(), params.clone()));
     app.dialog = Some(Dialog::UnsavedChanges);
     true
@@ -151,7 +153,9 @@ enum Answer {
 pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     if app.dialog_state.unsaved.command.is_none() {
         #[cfg(target_arch = "wasm32")]
-        { app.hooks.dropped_project = None; }
+        {
+            app.hooks.dropped_project = None;
+        }
         app.dialog = None;
         return;
     }

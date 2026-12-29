@@ -392,7 +392,7 @@ fn a_held_key_does_not_run_on() {
     }
     let arrows = vec![key(Key::ArrowDown, true, Modifiers::NONE); 3];
     // An idle, text-free batch keeps the original input; after text, arrows are still paced.
-    assert_eq!(frames(&arrows, Place::Entry), [arrows.clone()]);
+    assert_eq!(frames(&arrows, Place::Entry), std::slice::from_ref(&arrows));
     let typing = [vec![text("x")], arrows].concat();
     assert_eq!(frames(&typing, Place::Entry).iter().filter(|f| !f.is_empty()).count(), 4, "the first arrow after text closes the cell");
     let held = vec![[text("x"), key(Key::X, true, Modifiers::NONE)]; 9].concat();
@@ -400,7 +400,7 @@ fn a_held_key_does_not_run_on() {
     assert_eq!(frames(&typed("xx", true).concat(), Place::Cells).len(), 2, "pressed twice");
     // Two idle key-only taps stay together; within typing, preserve the separate editing steps.
     let taps = typed("<<", true).concat();
-    assert_eq!(frames(&taps, Place::Field), [taps.clone()]);
+    assert_eq!(frames(&taps, Place::Field), std::slice::from_ref(&taps));
     assert_eq!(frames(&[vec![text("x")], taps].concat(), Place::Field).len(), 3);
 }
 
@@ -518,7 +518,10 @@ fn a_hidden_window_takes_nothing_twice_and_in_order() {
 
 #[test]
 fn a_hidden_window_is_not_kept_busy_but_goes_on_once_it_is_shown() {
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
     let (ctx, asked) = (Context::default(), Arc::new(AtomicUsize::new(0)));
     let count = asked.clone();
     ctx.set_request_repaint_callback(move |_| _ = count.fetch_add(1, Ordering::Relaxed));
@@ -603,7 +606,13 @@ impl Form {
             }
         }
         if ui.memory(|m| m.focused()).is_none() {
-            ui.input(|i| i.events.iter().for_each(|e| if let Event::Text(t) = e { self.strayed.push_str(t) }));
+            ui.input(|i| {
+                i.events.iter().for_each(|e| {
+                    if let Event::Text(t) = e {
+                        self.strayed.push_str(t)
+                    }
+                })
+            });
         }
         for (i, id) in ids.into_iter().enumerate() {
             if self.kind == Kind::KeepsFocus && self.shown != Some(i) {
@@ -896,13 +905,9 @@ fn return_space_and_shortcuts_do_not_wait_for_an_unrelated_opener() {
 fn end_stays_in_the_same_text_free_frame_as_its_click() {
     let click = click();
     let end = press(Key::End);
-    for events in [
-        [click.clone(), end.clone()].concat(),
-        [click[..2].to_vec(), end.clone(), click[2..].to_vec()].concat(),
-        [end, click].concat(),
-    ] {
+    for events in [[click.clone(), end.clone()].concat(), [click[..2].to_vec(), end.clone(), click[2..].to_vec()].concat(), [end, click].concat()] {
         for place in [Place::Field, Place::Keys] {
-            assert_eq!(frames(&events, place), [events.clone()]);
+            assert_eq!(frames(&events, place), std::slice::from_ref(&events));
 
             let mut keys = Keystrokes::default();
             let mut raw = vec![text("a")];
@@ -1094,9 +1099,14 @@ impl Sheet {
     }
 }
 
+/// A cell by row and column, and the text entered in it.
+type EnteredCell = ((usize, usize), String);
+/// What is typed, and the cells it fills.
+type EntryCase<'a> = (&'a str, &'a [(usize, usize, &'a str)]);
+
 /// The cells after `strokes`, `per_frame` of them in a frame, and the text of a cell left open. `asks_egui`: while no
 /// cell is open the app takes egui's word for whether some text field has the keyboard.
-fn entered(strokes: &[Vec<Event>], per_frame: usize, repaired: bool, asks_egui: bool) -> (Vec<((usize, usize), String)>, Option<String>) {
+fn entered(strokes: &[Vec<Event>], per_frame: usize, repaired: bool, asks_egui: bool) -> (Vec<EnteredCell>, Option<String>) {
     let (ctx, mut keys, mut sheet) = (Context::default(), Keystrokes::default(), Sheet::default());
     let empty = std::iter::repeat_n(Vec::new(), 4);
     for events in empty.clone().chain(strokes.chunks(per_frame).map(<[_]>::concat)).chain(std::iter::repeat_n(Vec::new(), 60)) {
@@ -1130,7 +1140,7 @@ fn entries_in_a_sheet() {
     let pos = egui::pos2(150.0, 250.0);
     let button = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     let click = vec![Event::PointerMoved(pos), button(true), button(false)];
-    let cases: [(&str, &[(usize, usize, &str)]); 5] = [
+    let cases: [EntryCase; 5] = [
         ("12\n30\n=1+2\n", &[(0, 0, "12"), (1, 0, "30"), (2, 0, "=1+2")]),
         ("1\t2\t3\n", &[(0, 0, "1"), (0, 1, "2"), (0, 2, "3")]),
         ("1>2>3\n", &[(0, 0, "1"), (0, 1, "2"), (0, 2, "3")]),

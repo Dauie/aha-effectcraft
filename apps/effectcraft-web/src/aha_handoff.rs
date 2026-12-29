@@ -36,12 +36,7 @@ pub(super) fn started(ok: bool) {
 struct EditorPaint;
 
 impl egui_wgpu::CallbackTrait for EditorPaint {
-    fn paint(
-        &self,
-        _info: egui::epaint::PaintCallbackInfo,
-        _pass: &mut wgpu::RenderPass<'static>,
-        _resources: &egui_wgpu::CallbackResources,
-    ) {
+    fn paint(&self, _info: egui::epaint::PaintCallbackInfo, _pass: &mut wgpu::RenderPass<'static>, _resources: &egui_wgpu::CallbackResources) {
         if PHASE.get() == Phase::Listening && signal("painted") {
             PHASE.set(Phase::Painted);
         }
@@ -65,9 +60,6 @@ pub(super) fn after_editor(ui: &egui::Ui) {
 }
 
 pub(super) fn accepts_page() -> bool {
-    web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.document_element())
-        .and_then(|root| root.get_attribute("data-aha-id"))
-        .as_deref() == Some(env!("AHA_STUDIO_ID"))
+    web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()).and_then(|root| root.get_attribute("data-aha-id")).as_deref()
+        == Some(env!("AHA_STUDIO_ID"))
 }

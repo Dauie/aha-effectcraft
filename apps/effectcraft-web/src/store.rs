@@ -327,9 +327,7 @@ impl Store {
     /// saved one. The batch stays together, because an image sequence is found by its folder.
     pub fn free_folder(&self, files: &[(String, Arc<[u8]>)]) -> String {
         let mirror = self.lock();
-        let taken = |folder: &str| {
-            files.iter().any(|(name, data)| mirror.get(&file_key(&format!("{folder}/{name}"))).is_some_and(|e| e.data[..] != data[..]))
-        };
+        let taken = |folder: &str| files.iter().any(|(name, data)| mirror.get(&file_key(&format!("{folder}/{name}"))).is_some_and(|e| e.data[..] != data[..]));
         let mut folder = String::new();
         let mut n = 2;
         while taken(&folder) {

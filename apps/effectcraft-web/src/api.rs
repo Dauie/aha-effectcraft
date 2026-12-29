@@ -49,7 +49,9 @@ fn from_js(v: &JsValue) -> Value {
 pub fn request(method: String, params: JsValue) -> js_sys::Promise {
     let params = from_js(&params);
     let command = params.get("command").and_then(Value::as_str).or_else(|| params.get("id").and_then(Value::as_str));
-    if method == "engine.execute" && let Some(command @ ("file.save" | "file.saveAs" | "file.incrementAndSave")) = command {
+    if method == "engine.execute"
+        && let Some(command @ ("file.save" | "file.saveAs" | "file.incrementAndSave")) = command
+    {
         let command = command.to_owned();
         let save_params = params.get("params").filter(|p| !p.is_null()).cloned().unwrap_or_else(|| json!({}));
         return js_sys::Promise::new(&mut |resolve, reject| {
@@ -58,8 +60,12 @@ pub fn request(method: String, params: JsValue) -> js_sys::Promise {
             crate::post(move |app| {
                 let failed_to_start = reject.clone();
                 let reply = move |result: Result<Value, String>| match result {
-                    Ok(value) => { let _ = resolve.call1(&JsValue::NULL, &to_js(&value)); }
-                    Err(error) => { let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error)); }
+                    Ok(value) => {
+                        let _ = resolve.call1(&JsValue::NULL, &to_js(&value));
+                    }
+                    Err(error) => {
+                        let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error));
+                    }
                 };
                 let result = (|| {
                     let spec = effectcraft_engine::find_command(&command).ok_or("Unknown project save command")?;
