@@ -624,7 +624,7 @@ pub fn serve_file_dialogs(app: &mut EffectcraftApp) {
         (Some(pick), _) => pick(request),
         (_, FileDialogKind::Open) => {
             let exts: Vec<&str> = asked.exts.iter().map(String::as_str).collect();
-            app.hooks.pick_files.as_ref().map(|pick| pick(&exts)).unwrap_or_default()
+            app.pick_files(&exts).unwrap_or_default()
         }
         (_, FileDialogKind::Save) => app.hooks.save_dialog(&default).flatten().into_iter().collect(),
         (_, FileDialogKind::Folder) => app.hooks.pick_folder.as_ref().and_then(|pick| pick()).into_iter().collect(),

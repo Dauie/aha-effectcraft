@@ -120,16 +120,29 @@ pub(crate) fn open_project_bytes(app: &mut EffectcraftApp, name: &str, bytes: &A
     // File-table collision suffixes are internal. Suggest what the person actually opened.
     let original = files::path_for(name).trim_start_matches('/').to_owned();
     let epoch = app.session.script_ui.project_epoch;
-    app.hooks.browser_project_save_name = Some((epoch, original));
+    app.hooks.browser_project_save_name = Some((epoch, original.clone()));
+    app.session.browser_project_opened(&path);
     app.hooks.browser_project_save_mirror = files::STORE.file_version(&path).map(|receipt| (path.clone(), receipt));
+    files::STORE.remember_project_name(&path, &original, bytes);
     Ok(path)
 }
 
 /// A project from a picker, drop or page request stays outside durable storage until the
 /// unsaved-work decision and a successful engine Open. A name collision opens a new copy.
-pub(crate) fn ingest(app: &mut EffectcraftApp, read: Result<Vec<files::PickedBytes>, String>, reply: impl FnOnce(Result<String, String>) + 'static) {
+pub(crate) fn ingest(
+    app: &mut EffectcraftApp,
+    epoch: u64,
+    read: Result<Vec<files::PickedBytes>, String>,
+    reply: impl FnOnce(Result<String, String>) + 'static,
+) {
     use crate::browser_drop::{self, Batch};
 
+    if app.session.script_ui.project_epoch != epoch {
+        let message = effectcraft_ui_egui::i18n::tr("Nothing was opened or imported because the project changed while reading the files.").to_string();
+        app.ui.status = message.clone();
+        reply(Err(message));
+        return;
+    }
     let batch = read.and_then(|files| browser_drop::split(files, |(name, _)| crate::store::is_project_file(name)).map_err(str::to_owned));
     match batch {
         Ok(Batch::Media(media)) => {
@@ -154,8 +167,8 @@ pub(crate) fn ingest(app: &mut EffectcraftApp, read: Result<Vec<files::PickedByt
     }
 }
 
-fn post_intake(read: Result<Vec<files::PickedBytes>, String>) {
-    post(move |app| ingest(app, read, |_| {}));
+fn post_intake(epoch: u64, read: Result<Vec<files::PickedBytes>, String>) {
+    post_after_tick(move |app| ingest(app, epoch, read, |_| {}));
 }
 
 /// The eframe app: the shared UI plus the browser host's per-frame duties.
@@ -176,7 +189,7 @@ impl WebApp {
         hold_leave(
             self.app.session.is_dirty()
                 || self.app.hooks.browser_project_save_pending
-                || self.app.session.browser_script_save.is_some()
+                || files::STORE.has_unconfirmed_script_files()
                 || self.app.session.is_rendering()
                 || files::outputs_waiting()
                 || persist::writing(),
@@ -197,7 +210,8 @@ impl eframe::App for WebApp {
         let dropped_files = std::mem::take(&mut raw_input.dropped_files);
         let dropped: Vec<web_sys::File> = dropped_files.iter().filter_map(|f| f.web_file().cloned()).collect();
         if !dropped.is_empty() {
-            files::read_picked(dropped, post_intake);
+            let epoch = self.app.session.script_ui.project_epoch;
+            files::read_picked(dropped, move |read| post_intake(epoch, read));
         }
         self.app.raw_input_hook(ctx, raw_input);
     }
@@ -302,14 +316,12 @@ pub fn session() -> Session {
 
 /// Browser file pickers in place of the desktop's file dialogs.
 fn install_hooks(app: &mut EffectcraftApp) {
-    app.hooks.pick_files = Some(Box::new(|exts: &[&str]| {
+    app.hooks.browser_pick_files = Some(|epoch, exts| {
         let accept = exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",");
-        if let Err(e) = files::pick(&accept, true, post_intake) {
+        if let Err(e) = files::pick(&accept, true, move |read| post_intake(epoch, read)) {
             log::warn!("file picker: {e:?}");
         }
-        // the import happens when the browser hands over the files
-        Vec::new()
-    }));
+    });
     app.hooks.browser_open_project = Some(crate::project_open::begin);
     // Saving downloads the file: the chosen name is all a "save dialog" needs. A project (Save As,
     // Save a Copy) asks for the name, starting from the open project's (#2788): without asking,

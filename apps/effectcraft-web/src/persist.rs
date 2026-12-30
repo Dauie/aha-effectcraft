@@ -19,7 +19,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::files::STORE;
-use crate::store::{SNAPSHOT, SNAPSHOT_META, SnapshotMeta, WebConfig};
+use crate::store::{SNAPSHOT, SNAPSHOT_META, SnapshotMeta, WebConfig, snapshot_identity};
 
 #[wasm_bindgen(module = "/js/host.js")]
 extern "C" {
@@ -49,6 +49,7 @@ thread_local! {
     static RETRY_MS: Cell<i32> = const { Cell::new(RETRY_FIRST_MS) };
     static RETRY_PENDING: Cell<bool> = const { Cell::new(false) };
     static SNAP: Cell<(u64, f64)> = const { Cell::new((u64::MAX, 0.0)) };
+    static SNAP_ID: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
     static LAST_META: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
@@ -149,20 +150,34 @@ pub fn schedule_flush() {
         let mut failed: Vec<String> = vec![];
         let mut error = None;
         loop {
-            let pending: Vec<_> = STORE.lock().take_pending().into_iter().filter(|p| !failed.contains(&p.key)).collect();
-            if pending.is_empty() {
-                break;
+            let next = STORE.lock().next_pending();
+            let Some(p) = next else { break };
+            if p.script_version.is_none() && failed.contains(&p.key) {
+                continue;
             }
-            for p in pending {
-                let r = match &p.data {
-                    Some(d) => JsFuture::from(store_put(&p.key, js_sys::Uint8Array::from(&d[..]), p.modified)).await,
-                    None => JsFuture::from(store_delete(&p.key)).await,
-                };
-                if let Err(e) = r {
-                    let msg = format!("saving {} to browser storage failed: {}", p.key, js_err(e));
-                    log::warn!("{msg}");
-                    LAST_ERROR.with(|l| *l.borrow_mut() = Some(msg.clone()));
-                    error = Some(msg);
+            let result = match &p.data {
+                Some(d) => JsFuture::from(store_put(&p.key, js_sys::Uint8Array::from(&d[..]), p.modified)).await,
+                None => JsFuture::from(store_delete(&p.key)).await,
+            }
+            .map(|_| ())
+            .map_err(js_err);
+            if let Some(version) = p.script_version {
+                // The exact new write supersedes an older per-key retry, even if it
+                // fails: a generic retry cannot settle a script's exact version.
+                failed.retain(|key| key != &p.key);
+                if result.is_ok() && durable() {
+                    STORE.confirm_script_project(&p.key, version);
+                }
+                // Do not retry by key: that could write a later version as if this one
+                // succeeded. The exact bytes remain in the file table if still current.
+                crate::project_save::script_write_finished(version, result.clone(), durable());
+            }
+            if let Err(reason) = result {
+                let msg = format!("saving {} to browser storage failed: {reason}", p.key);
+                log::warn!("{msg}");
+                LAST_ERROR.with(|l| *l.borrow_mut() = Some(msg.clone()));
+                error = Some(msg);
+                if p.script_version.is_none() {
                     failed.push(p.key);
                 }
             }
@@ -189,7 +204,9 @@ pub fn schedule_flush() {
                 for (_, reject) in waiters {
                     let _ = reject.call1(&JsValue::NULL, &e);
                 }
-                retry_later();
+                if !failed.is_empty() {
+                    retry_later();
+                }
             }
         }
     });
@@ -241,14 +258,23 @@ pub fn snapshot(s: &Session, now: f64, min_secs: f64) {
         return;
     }
     SNAP.with(|c| c.set((rev, now)));
-    let meta = SnapshotMeta { path: s.path.clone(), dirty: s.is_dirty(), state: serde_json::to_value(&s.state).ok(), saved: 0.0 };
+    let c = config();
+    if rev != s.revision || SNAP_ID.with(Cell::get).is_none() {
+        let text = s.project.to_json();
+        let _ = c.write(SNAPSHOT, &text);
+        SNAP_ID.with(|id| id.set(Some(snapshot_identity(text.as_bytes()))));
+    }
+    let provisional = s.path.as_deref().and_then(|path| STORE.project_entry(path)).is_some_and(|(_, provisional)| provisional);
+    let meta = SnapshotMeta {
+        snapshot: SNAP_ID.with(Cell::get),
+        path: if provisional { None } else { s.path.clone() },
+        dirty: s.is_dirty() || provisional,
+        state: serde_json::to_value(&s.state).ok(),
+        saved: 0.0,
+    };
     let key = serde_json::to_string(&meta).unwrap_or_default();
     if rev == s.revision && LAST_META.with(|m| *m.borrow() == key) {
         return;
-    }
-    let c = config();
-    if rev != s.revision {
-        let _ = c.write(SNAPSHOT, &s.project.to_json());
     }
     let _ = c.write(SNAPSHOT_META, &serde_json::to_string(&SnapshotMeta { saved: js_sys::Date::now(), ..meta }).unwrap_or_default());
     SNAP.with(|c| c.set((s.revision, now)));
@@ -258,8 +284,8 @@ pub fn snapshot(s: &Session, now: f64, min_secs: f64) {
 /// Reopen the last visit's project and editor state. Returns whether there was one.
 pub fn restore(s: &mut Session) -> bool {
     let c = config();
-    let (Some(json), Some(meta)) = (c.read(SNAPSHOT), c.read(SNAPSHOT_META)) else { return false };
-    let meta: SnapshotMeta = serde_json::from_str(&meta).unwrap_or_default();
+    let Some(json) = c.read(SNAPSHOT) else { return false };
+    let meta = SnapshotMeta::matching(json.as_bytes(), c.read(SNAPSHOT_META).as_deref());
     let p = match Project::from_json(&json) {
         Ok(p) => p,
         Err(e) => {
@@ -268,6 +294,9 @@ pub fn restore(s: &mut Session) -> bool {
         }
     };
     s.replace_project(p, meta.path.clone());
+    if let Some(path) = meta.path.as_deref() {
+        s.browser_project_opened(path);
+    }
     if let Some(st) = meta.state.and_then(|v| serde_json::from_value(v).ok()) {
         s.state = st;
     }
@@ -275,6 +304,7 @@ pub fn restore(s: &mut Session) -> bool {
         // Unsaved changes stay unsaved.
         s.mark_unsaved();
     }
+    SNAP_ID.with(|id| id.set(Some(snapshot_identity(json.as_bytes()))));
     SNAP.with(|c| c.set((s.revision, 0.0)));
     log::info!("restored the last session ({})", meta.path.as_deref().unwrap_or("untitled"));
     true

@@ -18,7 +18,7 @@
 //!
 //! This module is plain Rust (no browser APIs) so it is unit-tested natively.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -55,6 +55,8 @@ pub struct Pending {
     pub key: String,
     pub data: Option<Arc<[u8]>>,
     pub modified: f64,
+    /// A script write that began gets its own exact receipt. Waiting script copies may merge.
+    pub script_version: Option<u64>,
 }
 
 /// The in-memory copy of the store plus the writes not yet flushed.
@@ -63,8 +65,13 @@ pub struct Mirror {
     entries: BTreeMap<String, Entry>,
     /// Colliding render output: original file key → renamed live copy and its receipt.
     render_copies: BTreeMap<String, (String, u64)>,
-    /// Keys changed since the last [`Mirror::take_pending`], in first-change order.
-    dirty: Vec<String>,
+    /// Keys changed since the last write was claimed, in first-change order.
+    dirty: VecDeque<String>,
+    ordered: VecDeque<Pending>,
+    script_waiting: usize,
+    unconfirmed_scripts: BTreeMap<String, u64>,
+    /// Script-requested full path → this tab's actual file and the exact entry it wrote.
+    script_targets: BTreeMap<String, (String, u64)>,
     /// The last [`Entry::version`] given.
     version: u64,
 }
@@ -72,12 +79,14 @@ pub struct Mirror {
 impl Mirror {
     /// An entry read from the browser's storage at startup (nothing to flush).
     pub fn load(&mut self, key: &str, data: Arc<[u8]>, modified: f64) {
+        self.unconfirmed_scripts.remove(key);
         let version = self.next_version();
         self.entries.insert(key.to_string(), Entry { data, modified, persist: true, version, hash: None });
     }
 
     pub fn put(&mut self, key: &str, data: Arc<[u8]>, modified: f64, persist: bool) {
         let was_persisted = self.entries.get(key).is_some_and(|e| e.persist);
+        self.unconfirmed_scripts.remove(key);
         let version = self.next_version();
         self.entries.insert(key.to_string(), Entry { data, modified, persist, version, hash: None });
         if persist || was_persisted {
@@ -86,8 +95,12 @@ impl Mirror {
     }
 
     pub fn remove(&mut self, key: &str) -> bool {
+        self.unconfirmed_scripts.remove(key);
         match self.entries.remove(key) {
             Some(e) => {
+                if let Some(path) = key_path(key) {
+                    self.script_targets.retain(|_, (target, _)| target != path);
+                }
                 if e.persist {
                     self.touch(key);
                 }
@@ -109,7 +122,7 @@ impl Mirror {
 
     fn touch(&mut self, key: &str) {
         if !self.dirty.iter().any(|k| k == key) {
-            self.dirty.push(key.to_string());
+            self.dirty.push_back(key.to_string());
         }
     }
 
@@ -126,20 +139,34 @@ impl Mirror {
             .collect()
     }
 
-    /// The writes to flush, one per changed key with its latest state (a put, or a delete when
-    /// the key is gone or no longer persisted).
+    /// Claim just the next write, immediately before starting it. Taking a whole batch would
+    /// keep later same-path script versions alive even though they have not begun writing.
+    pub fn next_pending(&mut self) -> Option<Pending> {
+        if let Some(pending) = self.ordered.pop_front() {
+            if pending.script_version.is_some() {
+                self.script_waiting -= pending.data.as_ref().map_or(0, |data| data.len());
+            }
+            Some(pending)
+        } else {
+            self.next_regular()
+        }
+    }
+
+    #[cfg(test)]
     pub fn take_pending(&mut self) -> Vec<Pending> {
-        std::mem::take(&mut self.dirty)
-            .into_iter()
-            .map(|key| match self.entries.get(&key) {
-                Some(e) if e.persist => Pending { data: Some(e.data.clone()), modified: e.modified, key },
-                _ => Pending { key, data: None, modified: 0.0 },
-            })
-            .collect()
+        std::iter::from_fn(|| self.next_pending()).collect()
+    }
+
+    fn next_regular(&mut self) -> Option<Pending> {
+        let key = self.dirty.pop_front()?;
+        Some(match self.entries.get(&key) {
+            Some(e) if e.persist => Pending { data: Some(e.data.clone()), modified: e.modified, key, script_version: None },
+            _ => Pending { key, data: None, modified: 0.0, script_version: None },
+        })
     }
 
     pub fn has_pending(&self) -> bool {
-        !self.dirty.is_empty()
+        !self.ordered.is_empty() || !self.dirty.is_empty()
     }
 }
 
@@ -151,6 +178,42 @@ pub fn file_key(path: &str) -> String {
 /// The path of a file-table key.
 pub fn key_path(key: &str) -> Option<&str> {
     key.strip_prefix(FILES).filter(|p| p.starts_with('/'))
+}
+
+/// Normalize the script's virtual path lexically without resolving it on the host filesystem.
+pub fn script_project_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let (root, rest) = if path.as_bytes().get(..3).is_some_and(|head| head[0].is_ascii_alphabetic() && head[1..] == *b":/") {
+        path.split_at(3)
+    } else if let Some(rest) = path.strip_prefix("//") {
+        ("//", rest)
+    } else if let Some(rest) = path.strip_prefix('/') {
+        ("/", rest)
+    } else {
+        ("", path.as_str())
+    };
+    let mut parts = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|part| *part != "..") => {
+                parts.pop();
+            }
+            ".." if !root.is_empty() => {}
+            _ => parts.push(part),
+        }
+    }
+    format!("{root}{}", parts.join("/"))
+}
+
+pub struct StagedScript {
+    pub path: String,
+    pub version: u64,
+    pub replaced: Option<u64>,
+}
+
+pub fn script_backlog_full() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::WouldBlock, "Earlier script saves are kept and are being written now; wait for them before saving again.")
 }
 
 /// The project file name typed in the web's Save As prompt (#2788): `None` when it was cancelled or
@@ -324,6 +387,106 @@ impl Store {
         drop(mirror);
         self.changed();
         (path, version)
+    }
+
+    /// Resolve a script's request only in this tab. An open may still read a newer version at
+    /// that destination; the old ticket does not confer permission to overwrite that version.
+    pub fn script_project_target(&self, asked: &str) -> Option<(String, u64)> {
+        let mirror = self.lock();
+        let (path, version) = mirror.script_targets.get(&script_project_path(asked))?;
+        mirror.get(&file_key(path)).map(|_| (path.clone(), *version))
+    }
+
+    pub fn script_waiting_bytes(&self) -> usize {
+        self.lock().script_waiting
+    }
+
+    /// Keep the latest staged bytes readable and keep exact writes for distinct targets. A
+    /// not-yet-started write for the same storage key is replaced rather than retained twice.
+    pub fn stage_script_project(&self, asked: &str, stored: bool, owned: Option<(&str, u64)>, data: Arc<[u8]>, limit: usize) -> std::io::Result<StagedScript> {
+        let asked = script_project_path(asked);
+        let modified = self.now();
+        let mut mirror = self.lock();
+        let previous = if stored {
+            owned.filter(|(path, _)| file_key(path) == file_key(&asked))
+        } else {
+            mirror.script_targets.get(&asked).map(|(path, version)| (path.as_str(), *version))
+        };
+        let previous = previous.filter(|(path, version)| mirror.get(&file_key(path)).is_some_and(|entry| entry.persist && entry.version == *version));
+        let prior_version = previous.map(|(_, version)| version);
+        let path =
+            previous.map_or_else(|| unused_file_path(&mirror, &format!("/{}", asked.rsplit('/').next().unwrap_or_default())), |(path, _)| path.to_owned());
+        let key = file_key(&path);
+        let replace = mirror.ordered.iter().position(|write| write.key == key && write.script_version.is_some());
+        let replaced_len = replace.and_then(|i| mirror.ordered[i].data.as_ref()).map_or(0, |data| data.len());
+        let waiting = mirror.script_waiting - replaced_len;
+        if waiting != 0 && waiting.saturating_add(data.len()) > limit {
+            return Err(script_backlog_full());
+        }
+        let replaced = replace.and_then(|i| mirror.ordered.remove(i)).and_then(|write| write.script_version);
+        while let Some(earlier) = mirror.next_regular() {
+            mirror.ordered.push_back(earlier);
+        }
+        mirror.load(&key, data.clone(), modified);
+        let version = mirror.version;
+        mirror.unconfirmed_scripts.insert(key.clone(), version);
+        for (target, ticket) in mirror.script_targets.values_mut() {
+            if target == &path && Some(*ticket) == prior_version {
+                *ticket = version;
+            }
+        }
+        if !stored {
+            mirror.script_targets.insert(asked, (path.clone(), version));
+        }
+        mirror.script_waiting = waiting.saturating_add(data.len());
+        mirror.ordered.push_back(Pending { key, data: Some(data), modified, script_version: Some(version) });
+        drop(mirror);
+        self.changed();
+        Ok(StagedScript { path, version, replaced })
+    }
+
+    pub fn has_unconfirmed_script_files(&self) -> bool {
+        !self.lock().unconfirmed_scripts.is_empty()
+    }
+
+    pub fn unconfirmed_script_paths(&self) -> Vec<String> {
+        self.lock().unconfirmed_scripts.keys().filter_map(|key| key_path(key).map(str::to_owned)).collect()
+    }
+
+    pub fn project_entry(&self, path: &str) -> Option<(u64, bool)> {
+        let mirror = self.lock();
+        let key = file_key(path);
+        let entry = mirror.get(&key)?;
+        Some((entry.version, mirror.unconfirmed_scripts.contains_key(&key)))
+    }
+
+    /// A receipt for an older entry must not confirm its newer replacement in the table.
+    pub fn confirm_script_project(&self, key: &str, version: u64) {
+        let mut mirror = self.lock();
+        if mirror.unconfirmed_scripts.get(key) == Some(&version) {
+            mirror.unconfirmed_scripts.remove(key);
+        }
+    }
+
+    /// Store a collision copy's original name without altering its project bytes. Lookup will
+    /// ignore separately written metadata if the file is missing or holds different bytes.
+    pub fn remember_project_name(&self, path: &str, name: &str, bytes: &[u8]) {
+        let key = project_name_key(path);
+        if path.rsplit('/').next() == Some(name) {
+            if self.lock().remove(&key) {
+                self.changed();
+            }
+        } else if let Ok(data) = serde_json::to_vec(&(path, name, snapshot_identity(bytes))) {
+            self.lock().put(&key, data.into(), self.now(), true);
+            self.changed();
+        }
+    }
+
+    pub fn project_name(&self, path: &str) -> Option<String> {
+        let mirror = self.lock();
+        let (bound_path, name, expected): (String, String, SnapshotIdentity) = serde_json::from_slice(&mirror.get(&project_name_key(path))?.data).ok()?;
+        let bytes = &mirror.get(&file_key(path))?.data;
+        (bound_path == path && !name.contains(['/', '\\']) && snapshot_identity(bytes) == expected).then_some(name)
     }
 
     /// Receipt for the exact revision of a browser file entry opened by this tab.
@@ -579,10 +742,23 @@ impl FileOps for WebFiles {
     }
 }
 
+fn project_name_key(path: &str) -> String {
+    format!("{CONFIG}project-name-{:016x}.json", content_hash(path.as_bytes()))
+}
+
+type SnapshotIdentity = (u64, u64);
+
+/// Pair metadata with the exact serialized snapshot, not the latest open project's revision.
+pub fn snapshot_identity(bytes: &[u8]) -> SnapshotIdentity {
+    (bytes.len() as u64, content_hash(bytes))
+}
+
 /// What the session snapshot records besides the project.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SnapshotMeta {
+    /// A legacy snapshot has no identity. Its work can be recovered, but not its Save path.
+    pub snapshot: Option<SnapshotIdentity>,
     /// The project's file (None = untitled).
     pub path: Option<String>,
     /// Unsaved changes when the snapshot was taken.
@@ -593,9 +769,110 @@ pub struct SnapshotMeta {
     pub saved: f64,
 }
 
+impl SnapshotMeta {
+    /// Old, missing or mismatched details never discard the actual project bytes.
+    pub fn matching(snapshot: &[u8], details: Option<&str>) -> Self {
+        details
+            .and_then(|data| serde_json::from_str::<Self>(data).ok())
+            .filter(|meta| meta.snapshot == Some(snapshot_identity(snapshot)))
+            .unwrap_or_else(|| Self { dirty: true, ..Self::default() })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_started_script_write_survives_many_same_path_replacements() {
+        let store = Store::default();
+        store.put_file("/Field Map.ecproj", Arc::from([0]), true);
+        let stage = |byte| store.stage_script_project("/Field Map.ecproj", false, None, Arc::from([byte]), 8).unwrap();
+        let first = stage(1);
+        let running = {
+            let mut mirror = store.lock();
+            assert!(mirror.next_pending().unwrap().script_version.is_none());
+            mirror.next_pending().unwrap()
+        };
+        assert_eq!(running.script_version, Some(first.version));
+        let mut previous = first.version;
+        for byte in 2..=50 {
+            let now = stage(byte);
+            assert_eq!(now.path, first.path);
+            assert_eq!(now.replaced, (byte != 2).then_some(previous));
+            assert_eq!(store.script_waiting_bytes(), 1);
+            previous = now.version;
+        }
+        let pending = store.lock().take_pending();
+        assert_eq!(pending.iter().filter_map(|w| w.script_version.zip(w.data.as_deref())).collect::<Vec<_>>(), [(previous, [50].as_slice())]);
+        assert_eq!(running.data.as_deref(), Some([1].as_slice()));
+        assert_eq!(store.file("/Field Map.ecproj").as_deref(), Some([0].as_slice()));
+        store.confirm_script_project(&file_key(&first.path), first.version);
+        assert_eq!(store.project_entry(&first.path), Some((previous, true)));
+        store.confirm_script_project(&file_key(&first.path), previous);
+        assert_eq!(store.project_entry(&first.path), Some((previous, false)));
+    }
+
+    #[test]
+    fn script_backlog_refuses_without_registering_the_file_and_one_large_copy_alone_is_allowed() {
+        let store = Store::default();
+        let stage = |name, data: &[u8]| store.stage_script_project(name, false, None, Arc::from(data), 5);
+        let a = stage("/a.ecproj", &[1, 2]).unwrap();
+        let b = stage("/b.ecproj", &[3, 4]).unwrap();
+        assert!(stage("/refused.ecproj", &[5, 6]).is_err());
+        assert!(store.file("/refused.ecproj").is_none());
+        assert!(store.script_project_target("/refused.ecproj").is_none());
+        assert_eq!(store.script_waiting_bytes(), 4);
+        let pending = store.lock().take_pending();
+        assert_eq!(pending.iter().map(|p| p.script_version).collect::<Vec<_>>(), [Some(a.version), Some(b.version)]);
+        let large = stage("/large.ecproj", &[0; 10]).unwrap();
+        assert!(stage("/refused.ecproj", &[7]).is_err());
+        let only = store.lock().next_pending().unwrap();
+        assert_eq!(only.script_version, Some(large.version));
+        assert_eq!(only.data.as_deref(), Some([0; 10].as_slice()));
+        assert_eq!(store.script_waiting_bytes(), 0);
+        assert!(stage("/later.ecproj", &[8]).is_ok(), "refusal does not jam the queue");
+    }
+
+    #[test]
+    fn script_paths_remember_a_live_copy_but_do_not_overwrite_someone_elses_write() {
+        let store = Store::default();
+        store.put_file("/Field.ecproj", Arc::from([0]), true);
+        let first = store.stage_script_project(r"/a\scratch\..\Field.ecproj", false, None, Arc::from([1]), 8).unwrap();
+        let other = store.stage_script_project("/backup/Field.ecproj", false, None, Arc::from([2]), 8).unwrap();
+        assert_ne!(first.path, other.path);
+        assert_eq!(store.script_project_target("/a/Field.ecproj"), Some((first.path.clone(), first.version)));
+        let second = store.stage_script_project(&first.path, true, Some((&first.path, first.version)), Arc::from([3]), 8).unwrap();
+        assert_eq!(second.path, first.path);
+        assert_eq!(store.script_project_target("/a/Field.ecproj"), Some((second.path.clone(), second.version)));
+        store.put_file(&second.path, Arc::from([9]), true);
+        let third = store.stage_script_project("/a/Field.ecproj", false, None, Arc::from([4]), 8).unwrap();
+        assert_ne!(third.path, second.path);
+        assert_eq!(store.file(&second.path).as_deref(), Some([9].as_slice()));
+        assert_eq!(store.file("/Field.ecproj").as_deref(), Some([0].as_slice()));
+        store.remove_file(&third.path);
+        assert_eq!(store.script_project_target("/a/Field.ecproj"), None);
+    }
+
+    #[test]
+    fn mismatched_snapshot_details_never_supply_a_save_path() {
+        let a = b"Project A";
+        let b = b"Project B";
+        let named =
+            |bytes: &[u8], name: &str| SnapshotMeta { snapshot: Some(snapshot_identity(bytes)), path: Some(format!("/{name}.ecproj")), ..Default::default() };
+        let (old, new) = (named(a, "Old"), named(b, "New"));
+        let (old_json, new_json) = (serde_json::to_string(&old).unwrap(), serde_json::to_string(&new).unwrap());
+        assert_eq!(SnapshotMeta::matching(a, Some(&old_json)), old);
+        assert_eq!(SnapshotMeta::matching(b, Some(&new_json)), new);
+        for (snapshot, details) in [
+            (a.as_slice(), Some(new_json.as_str())),
+            (b.as_slice(), Some(old_json.as_str())),
+            (a.as_slice(), None),
+            (b.as_slice(), Some(r#"{"path":"/Legacy.ecproj"}"#)),
+        ] {
+            assert_eq!(SnapshotMeta::matching(snapshot, details), SnapshotMeta { dirty: true, ..Default::default() });
+        }
+    }
 
     #[test]
     fn typed_save_names() {
@@ -761,7 +1038,7 @@ mod tests {
         // Delete after put: one delete.
         m.put("files/y", Arc::from(&b"y"[..]), 4.0, true);
         m.remove("files/y");
-        assert_eq!(m.take_pending(), vec![Pending { key: "files/y".into(), data: None, modified: 0.0 }]);
+        assert_eq!(m.take_pending(), vec![Pending { key: "files/y".into(), data: None, modified: 0.0, script_version: None }]);
     }
 
     #[test]

@@ -39,8 +39,28 @@ fn demo(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"comp": s.state.active_comp.map(|c| c.0)}))
 }
 
+fn open_command(s: &mut Session, p: &Value) -> Result<Value> {
+    #[cfg(target_arch = "wasm32")]
+    if s.running_for_script() {
+        let asked = str_p(p, "path").ok_or_else(|| bad("file.open", "missing `path`"))?;
+        let (path, ticket) = s.services.browser_script_project_path(asked, b_p(p, "storedProject").unwrap_or(false));
+        let result = open_path(s, &path)?;
+        if ticket.is_some() && ticket != s.browser_project_entry {
+            // A stale alias can read that table file but cannot claim someone else's write.
+            s.browser_project_entry = None;
+            s.browser_provisional_open = None;
+        }
+        return Ok(result);
+    }
+    open(s, p)
+}
+
 pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("file.open", "missing `path`"))?;
+    open_path(s, path)
+}
+
+fn open_path(s: &mut Session, path: &str) -> Result<Value> {
     // Read the bytes and their stamp as one observation. If another process writes the project
     // while we read, retry instead of recording that later stamp as the identity of the bytes
     // we loaded — otherwise the watcher would miss the external edit.
@@ -73,6 +93,8 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
     s.project_stamp = stamp;
     s.stored_paths.add(&s.project, Some(path));
     s.restore_view(&effectcraft_project::saved_view(&text));
+    #[cfg(target_arch = "wasm32")]
+    s.browser_project_opened(path);
     s.note_project_path(path);
     // Values past the limits (a corrupt or hostile file) were brought within them (#788).
     if !repaired.is_empty() {
@@ -117,39 +139,78 @@ impl Session {
         file_text(self, path)
     }
 
+    /// An unconfirmed script copy can be opened, but it is not a saved baseline.
+    pub fn browser_project_opened(&mut self, path: &str) {
+        if let Some((version, provisional)) = self.services.browser_project_entry(path) {
+            self.browser_project_entry = Some(version);
+            if provisional {
+                self.mark_unsaved();
+                self.browser_provisional_open = Some((version, self.revision));
+            }
+        }
+    }
+
     /// The browser file queue confirmed this exact project version.
     pub fn browser_file_written(&mut self, path: String, revision: u64, project: std::sync::Arc<Project>) {
         self.project_stamp = self.services.stamp(&path);
         self.project_stamp_unverified = self.project_stamp.is_none();
         self.note_project_path(&path);
+        self.browser_project_entry = self.services.browser_project_entry(&path).map(|(version, _)| version);
+        self.browser_provisional_open = None;
         self.path = Some(path);
         self.saved_project = project;
         self.saved_revision = revision;
     }
 }
 
-/// JS scripts run synchronously. Capture their bytes now, but let the browser host wait for
-/// the storage transaction before it offers the download or runs a queued New/Close.
+/// A script can open its exact table copy immediately. Only the asynchronous receipt may
+/// make the version clean; neither staging in memory nor offering a download does that.
 #[cfg(target_arch = "wasm32")]
-fn save_to(s: &mut Session, path: &str) -> Result<Value> {
-    if s.browser_script_save.is_some() {
-        return Err(EngineError::Other("A script save is already in progress.".into()));
+fn save_to(s: &mut Session, path: &str, stored: bool) -> Result<Value> {
+    let refusal = |error: &dyn std::fmt::Display| EngineError::Other(format!("Could not save {path}: {error}"));
+    let staged = (|| {
+        let choice = s.services.begin_script_project_save()?;
+        let (name, _) = s.services.browser_script_project_path(path, true);
+        let bytes = file_text(s, &name).map_err(|error| std::io::Error::other(error.to_string()))?.into_bytes();
+        let len = bytes.len();
+        let owned = s.path.as_deref().zip(s.browser_project_entry);
+        let (path, version) = s.services.stage_script_project(
+            crate::BrowserScriptSave {
+                choice,
+                epoch: s.script_ui.project_epoch,
+                revision: s.revision,
+                project: std::sync::Arc::clone(&s.project),
+                name,
+                stored,
+                bytes: bytes.into(),
+            },
+            owned,
+        )?;
+        std::io::Result::Ok((path, version, len))
+    })();
+    let (staged, version, len) = match staged {
+        Ok(saved) => saved,
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::WouldBlock && !s.is_dirty() {
+                s.mark_unsaved();
+            }
+            return Err(refusal(&error));
+        }
+    };
+    if !s.is_dirty() {
+        s.saved_revision = s.revision.wrapping_sub(1);
     }
-    let bytes = file_text(s, path)?.into_bytes();
-    let len = bytes.len();
-    s.browser_script_save = Some(crate::BrowserScriptSave {
-        epoch: s.script_ui.project_epoch,
-        revision: s.revision,
-        project: std::sync::Arc::clone(&s.project),
-        name: path.to_owned(),
-        bytes: Some(bytes),
-        after: None,
-    });
-    Ok(json!({"pending": true, "path": path, "bytes": len}))
+    s.browser_project_entry = Some(version);
+    s.browser_provisional_open = None;
+    s.project_stamp = s.services.stamp(&staged);
+    s.project_stamp_unverified = s.project_stamp.is_none();
+    s.path = Some(staged.clone());
+    s.note_project_path(&staged);
+    Ok(json!({"staged": true, "path": staged, "bytes": len}))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_to(s: &mut Session, path: &str) -> Result<Value> {
+fn save_to(s: &mut Session, path: &str, _stored: bool) -> Result<Value> {
     let json = file_text(s, path)?;
     s.services.write_file(path, json.as_bytes()).map_err(|e| EngineError::Other(format!("cannot write {path}: {e}")))?;
     s.path = Some(path.to_string());
@@ -170,23 +231,25 @@ fn save_to(s: &mut Session, path: &str) -> Result<Value> {
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = str_p(p, "path").map(str::to_owned).or_else(|| s.path.clone());
+    let requested = str_p(p, "path");
+    let stored = requested.is_none() && s.path.is_some() || b_p(p, "storedProject").unwrap_or(false);
+    let path = requested.map(str::to_owned).or_else(|| s.path.clone());
     #[cfg(target_arch = "wasm32")]
     let path = path.or_else(|| s.running_for_script().then(|| format!("/{}.ecproj", s.project_name())));
     let path = path.ok_or_else(|| bad("file.save", "no path: use file.saveAs {path}"))?;
-    save_to(s, &path)
+    save_to(s, &path, stored)
 }
 
 fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("file.saveAs", "missing `path`"))?;
-    save_to(s, path)
+    save_to(s, path, b_p(p, "storedProject").unwrap_or(false))
 }
 
 fn increment_save(s: &mut Session, _: &Value) -> Result<Value> {
     let cur = s.path.clone().ok_or_else(|| bad("file.incrementAndSave", "save the project first"))?;
     // After Effects: `Intro.aep` → `Intro 2.aep` → `Intro 3.aep`.
     let next = crate::autosave::increment_path(&cur, |p| s.file_ops().is_file(std::path::Path::new(p)));
-    save_to(s, &next)
+    save_to(s, &next, false)
 }
 
 fn revert(s: &mut Session, _: &Value) -> Result<Value> {
@@ -948,7 +1011,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("file.newProject", "New Project", ["File", "New"], Some("Cmd+Alt+N"), "{}", always, new_project),
         cmd!("file.openDemoProject", "Open Demo Project", ["Help"], None, "{}", always, demo),
-        cmd!("file.open", "Open Project...", ["File"], Some("Cmd+O"), "{path}", always, open),
+        cmd!("file.open", "Open Project...", ["File"], Some("Cmd+O"), "{path}", always, open_command),
         cmd!("file.save", "Save", ["File"], Some("Cmd+S"), "{path?}", always, save),
         cmd!("file.saveAs", "Save As...", ["File", "Save As"], Some("Cmd+Shift+S"), "{path}", always, save_as),
         cmd!("file.incrementAndSave", "Increment and Save", ["File"], Some("Cmd+Alt+Shift+S"), "{}", has_path, increment_save),

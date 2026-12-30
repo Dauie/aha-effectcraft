@@ -21,22 +21,6 @@ impl Session {
             self.command_gate = Some(gate);
             return r;
         }
-        #[cfg(target_arch = "wasm32")]
-        if self.browser_script_save.is_some()
-            && matches!(
-                id,
-                "file.newProject"
-                    | "file.closeProject"
-                    | "file.open"
-                    | "file.openRecent"
-                    | "file.revert"
-                    | "file.openDemoProject"
-                    | "templates.create"
-                    | "file.runShutdownScripts"
-            )
-        {
-            return Err(EngineError::Other("A script save is already in progress.".into()));
-        }
         if self.script_ui.render_host.is_some() && !crate::scriptui::allowed_during_render(id) {
             return Err(EngineError::Other(crate::scriptui::RENDER_WAIT_MESSAGE.into()));
         }
@@ -90,24 +74,8 @@ impl Session {
     /// Application Scripting), which only the user can, from the UI, CLI or control channel.
     pub fn execute_for_script(&mut self, id: &str, params: Value) -> Result<Value> {
         #[cfg(target_arch = "wasm32")]
-        {
-            if id == "file.newProject" && params["saveUnnamed"].as_bool() == Some(true) && self.browser_script_save.is_none() && self.is_dirty() {
-                self.execute_for_script("file.save", serde_json::json!({}))?;
-            }
-            if let Some(save) = &mut self.browser_script_save {
-                if save.after.is_some() {
-                    return Err(EngineError::Other("Wait for the script's project save before running more commands.".into()));
-                }
-                let after = match id {
-                    "file.newProject" => Some("file.newProject"),
-                    "file.closeProject" => Some("file.closeProject"),
-                    _ => None,
-                };
-                if let Some(after) = after {
-                    save.after = Some(after);
-                    return Ok(serde_json::json!({"pending": true}));
-                }
-            }
+        if id == "file.newProject" && params["saveUnnamed"].as_bool() == Some(true) && self.is_dirty() {
+            self.execute_for_script("file.save", serde_json::json!({}))?;
         }
         self.script_calls.0 = self.script_calls.0.saturating_add(1);
         let r = self.execute(id, params);

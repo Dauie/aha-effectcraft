@@ -43,6 +43,27 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// Check the browser's waiting-byte limit before a script starts encoding its save.
+    #[cfg(target_arch = "wasm32")]
+    fn begin_script_project_save(&self) -> std::io::Result<u64> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser file table is available"))
+    }
+    /// Resolve a script's virtual project path. The optional ticket says which entry the script
+    /// previously wrote at the resolved path; it does not authorize overwriting changed bytes.
+    #[cfg(target_arch = "wasm32")]
+    fn browser_script_project_path(&self, path: &str, _stored: bool) -> (String, Option<u64>) {
+        (path.to_owned(), None)
+    }
+    /// Make a script's exact copy readable immediately; browser storage confirms it later.
+    #[cfg(target_arch = "wasm32")]
+    fn stage_script_project(&self, _save: crate::BrowserScriptSave, _owned: Option<(&str, u64)>) -> std::io::Result<(String, u64)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser file table is available"))
+    }
+    /// The table's entry identity and whether it still awaits a durable script-save receipt.
+    #[cfg(target_arch = "wasm32")]
+    fn browser_project_entry(&self, _path: &str) -> Option<(u64, bool)> {
+        None
+    }
     /// Send an output to the browser without replacing a stored file of the same name.
     #[cfg(target_arch = "wasm32")]
     fn download_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {

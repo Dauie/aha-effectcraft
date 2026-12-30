@@ -94,6 +94,11 @@ export async function checkProjectIntake(js) {
         };
         await command('file.save').then(() => { throw new Error('the name witness cancelled Save'); }, () => {});
         assert(suggested === original.slice(1), 'a collision suffix leaked into the save suggestion: ' + suggested);
+        await command('file.openRecent', {index: 0});
+        assert((await summary()).path === copied, 'Open Recent did not reopen the collision copy');
+        suggested = undefined;
+        await command('file.save').then(() => { throw new Error('the name witness cancelled Save'); }, () => {});
+        assert(suggested === original.slice(1), 'a collision suffix leaked after Open Recent: ' + suggested);
         assert(intact() && (await summary()).path === copied, 'naming must not replace the stored original or change the open copy');
       } finally {
         window.showSaveFilePicker = savePicker;

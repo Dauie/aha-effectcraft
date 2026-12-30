@@ -24,6 +24,10 @@ import { checkBrowserSaveReceipt, checkSaveCancel } from "./save-cancel.mjs";
 import { checkMediaBrowserProjectCollisions, checkProjectIntake, checkProjectTemplateControls } from "./project-intake.mjs";
 import { checkBrowserCommands, checkMemoryScriptSave, checkRenderOutputCollisions } from "./browser-commands.mjs";
 import { checkJointSave } from "./joint-save.mjs";
+import { checkHeldIntake } from "./held-intake.mjs";
+import { checkScriptSaveOrder } from "./script-save-order.mjs";
+import { checkSnapshotRecovery } from "./snapshot-recovery.mjs";
+import { checkLatePickedReceipt, checkScriptPathsAndBacklog } from "./final-receipts.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -658,6 +662,20 @@ try {
   const copy = await waitDownload(name => name === "Browser Command Copy.ecproj");
   check(JSON.parse(readFileSync(join(downloads, copy.name), "utf8")), "Save a Copy wrote a readable project file");
   report.steps.jointSave = await checkJointSave(js);
+  // Leave the preceding case's dirty witness intact through its own assertions, then park it.
+  await js(`effectcraft.saveToBrowser('/Smoke before intake.ecproj')`);
+  report.steps.heldIntake = await checkHeldIntake(js);
+  report.steps.normalUse = await checkScriptSaveOrder(js);
+  report.steps.latePickedReceipt = await checkLatePickedReceipt(js);
+  await js(`effectcraft.saveToBrowser()`);
+  report.steps.scriptPathsAndBacklog = await checkScriptPathsAndBacklog(js);
+  report.steps.snapshotRecovery = await checkSnapshotRecovery(js, async () => {
+    await js(`window.recoveryTestOldDocument = true`);
+    await send("Page.reload", {});
+    await until(`window.recoveryTestOldDocument !== true`);
+    await ready();
+  });
+  await js(`effectcraft.saveToBrowser('/Smoke recovered work.ecproj')`);
   const memoryUrl = new URL(url);
   memoryUrl.searchParams.set("storage", "memory");
   await send("Page.navigate", { url: memoryUrl.href });

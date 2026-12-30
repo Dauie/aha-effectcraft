@@ -130,6 +130,21 @@ impl Services for WebServices {
         }
         Ok(())
     }
+    fn begin_script_project_save(&self) -> std::io::Result<u64> {
+        crate::project_save::begin_script_save()
+    }
+    fn browser_script_project_path(&self, path: &str, stored: bool) -> (String, Option<u64>) {
+        if !stored && let Some((actual, version)) = STORE.script_project_target(path) {
+            return (actual, Some(version));
+        }
+        (crate::store::script_project_path(path), None)
+    }
+    fn stage_script_project(&self, save: effectcraft_engine::BrowserScriptSave, owned: Option<(&str, u64)>) -> std::io::Result<(String, u64)> {
+        crate::project_save::stage_script(save, owned)
+    }
+    fn browser_project_entry(&self, path: &str) -> Option<(u64, bool)> {
+        STORE.project_entry(path)
+    }
     fn download_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         download(file_name(path), data).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))
     }

@@ -1,5 +1,6 @@
 //! Project-specific adapter for the reviewed browser write queue. A download handoff is not a saved baseline.
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ const UNCONFIRMED: &str = "The download has started. Aha Parallax can't check wh
 const EARLIER: &str = "The file contains an earlier version; newer changes aren't saved yet.";
 const UNWRITTEN: &str = "The file was not saved. The file you picked may now be empty.";
 const CANCELLED: &str = "Save cancelled.";
+const SCRIPT_WAITING_LIMIT: usize = 512 * 1024 * 1024;
 
 struct Reply(Option<Box<dyn FnOnce(Result<Value, String>)>>);
 
@@ -49,6 +51,7 @@ impl Save {
 
 struct Snapshot {
     save: Save,
+    choice: u64,
     revision: u64,
     project: Arc<effectcraft_engine::project::Project>,
     name: String,
@@ -64,6 +67,18 @@ struct State {
     writing: bool,
     continue_with: Option<(Snapshot, Option<effectcraft_ui_egui::Dialog>)>,
     after: Option<(u64, u64, After)>,
+    choice: u64,
+    script_writes: BTreeMap<u64, ScriptWrite>,
+    /// Only the newest save choice can set the baseline. Older writes need bytes, not projects.
+    script_baseline: Option<(u64, Arc<effectcraft_engine::project::Project>)>,
+}
+
+struct ScriptWrite {
+    path: String,
+    choice: u64,
+    epoch: u64,
+    revision: u64,
+    bytes: Arc<[u8]>,
 }
 
 thread_local! {
@@ -111,19 +126,33 @@ pub fn submit(app: &mut EffectcraftApp, command: &str, requested: Option<&str>, 
     Ok(())
 }
 
+pub(crate) fn begin_destination() -> u64 {
+    STATE.with_borrow_mut(|state| {
+        state.choice = state.choice.wrapping_add(1);
+        state.script_baseline = None;
+        state.choice
+    })
+}
+
+pub(crate) fn current_destination(choice: u64) -> bool {
+    STATE.with_borrow(|state| state.choice == choice)
+}
+
+pub(crate) fn scripts_writing() -> bool {
+    STATE.with_borrow(|s| !s.script_writes.is_empty())
+}
+
 fn refresh(app: &mut EffectcraftApp) {
-    app.hooks.browser_project_save_pending = app.session.browser_script_save.is_some()
-        || app.hooks.browser_storage_save_pending
-        || STATE.with_borrow(|s| s.writing || s.continue_with.is_some() || !s.queue.is_empty());
+    app.hooks.browser_project_save_pending = app.hooks.browser_storage_save_pending
+        || STATE.with_borrow(|s| s.writing || s.continue_with.is_some() || !s.queue.is_empty() || !s.script_writes.is_empty());
     if app.hooks.browser_project_save_pending {
         crate::app::hold_for_project_save();
     }
 }
 
 fn drive(app: &mut EffectcraftApp) {
-    let pending = STATE.with_borrow_mut(|s| {
-        s.queue.next(s.writing || s.continue_with.is_some() || app.hooks.browser_storage_save_pending || app.session.browser_script_save.is_some())
-    });
+    let pending = STATE
+        .with_borrow_mut(|s| s.queue.next(s.writing || s.continue_with.is_some() || app.hooks.browser_storage_save_pending || !s.script_writes.is_empty()));
     let Some(save) = pending else { return };
     let after_prompt = app.hooks.after_browser_project_save.is_some();
     match prepare(app, save) {
@@ -146,9 +175,17 @@ fn prepare(app: &EffectcraftApp, save: Save) -> Result<(Snapshot, Option<Prepare
         if session.script_ui.project_epoch != save.epoch {
             return Err("The project changed before saving.".to_owned());
         }
-        let retained = app.hooks.browser_project_save_name.as_ref().filter(|(project, _)| *project == save.epoch);
+        let retained = app.hooks.browser_project_save_name.as_ref().filter(|(project, _)| {
+            *project == save.epoch
+                && app
+                    .hooks
+                    .browser_project_save_mirror
+                    .as_ref()
+                    .is_some_and(|(path, version)| session.path.as_ref() == Some(path) && session.browser_project_entry == Some(*version))
+        });
+        let original = session.path.as_deref().and_then(|path| crate::files::STORE.project_name(path));
         let name = if save.plain()
-            && let Some((_, name)) = retained
+            && let Some(name) = retained.map(|(_, name)| name).or(original.as_ref())
         {
             name.clone()
         } else {
@@ -160,7 +197,12 @@ fn prepare(app: &EffectcraftApp, save: Save) -> Result<(Snapshot, Option<Prepare
                 "file.save" => {
                     save.requested.as_deref().or(session.path.as_deref()).map(str::to_owned).unwrap_or_else(|| format!("{}.ecproj", session.project_name()))
                 }
-                _ => save.requested.clone().or_else(|| retained.map(|(_, name)| name.clone())).unwrap_or_else(|| format!("{}.ecproj", session.project_name())),
+                _ => save
+                    .requested
+                    .clone()
+                    .or_else(|| retained.map(|(_, name)| name.clone()))
+                    .or(original)
+                    .unwrap_or_else(|| format!("{}.ecproj", session.project_name())),
             };
             crate::files::path_for(&suggestion).trim_start_matches('/').to_owned()
         };
@@ -171,16 +213,18 @@ fn prepare(app: &EffectcraftApp, save: Save) -> Result<(Snapshot, Option<Prepare
             download_baseline: DownloadBaseline::KeepLastFile,
         };
         let rules = rules(&name)?;
+        let choice = begin_destination();
         // Permission must be requested from the original gesture, before the encoder runs.
         let permission = browser_write_queue::prepare_write(intent, &name);
         let bytes = session.browser_project_text(&name).map_err(|e| e.to_string())?.into_bytes();
         rules.check(&name, bytes.len() as u64).map_err(|e| e.to_string())?;
-        Ok((name, reuse, intent, rules, bytes, permission))
+        Ok((name, reuse, intent, rules, bytes, permission, choice))
     })();
     match prepared {
-        Ok((name, reuse, intent, rules, bytes, permission)) => Ok((
+        Ok((name, reuse, intent, rules, bytes, permission, choice)) => Ok((
             Snapshot {
                 save,
+                choice,
                 revision: session.revision,
                 project: Arc::clone(&session.project),
                 name,
@@ -245,20 +289,27 @@ fn settle(app: &mut EffectcraftApp, snapshot: Snapshot, outcome: Outcome) {
     }
     let after = app.hooks.after_browser_project_save.take();
     let epoch = app.session.script_ui.project_epoch;
-    let current = epoch == snapshot.save.epoch;
+    let same_project = epoch == snapshot.save.epoch;
+    let latest_choice = current_destination(snapshot.choice);
+    let current = same_project && latest_choice;
     let result = match outcome {
         Outcome::File { name, suggested_name, displaced } => {
             if !current {
-                if displaced == Some(epoch) {
+                if latest_choice && !same_project && displaced == Some(epoch) {
                     forget_file(app);
                 }
+                let message = effectcraft_ui_egui::i18n::tr_args("{} was written and holds an earlier version.", &[&name]);
+                app.ui.status = message.clone();
+                app.session.toast(message);
                 Ok(json!({"name": name, "bytes": snapshot.bytes.len(), "earlierVersion": true}))
             } else {
                 let suggested = crate::files::path_for(&name);
                 let own = snapshot.mirror.as_ref().map(|(path, version)| (path.as_str(), *version));
                 let (path, mirror_version) = crate::files::STORE.put_project_copy(&suggested, own, Arc::from(snapshot.bytes.as_slice()));
+                let original = suggested_name.unwrap_or_else(|| name.clone());
+                crate::files::STORE.remember_project_name(&path, &name, &snapshot.bytes);
                 app.session.browser_file_written(path.clone(), snapshot.revision, snapshot.project);
-                app.hooks.browser_project_save_name = Some((epoch, suggested_name.unwrap_or_else(|| name.clone())));
+                app.hooks.browser_project_save_name = Some((epoch, original));
                 app.hooks.browser_project_save_mirror = Some((path.clone(), mirror_version));
                 let earlier = app.session.is_dirty();
                 if earlier {
@@ -278,7 +329,7 @@ fn settle(app: &mut EffectcraftApp, snapshot: Snapshot, outcome: Outcome) {
             Ok(json!({"downloaded": name}))
         }
         Outcome::PickerUnwritten { affected } => {
-            if current || affected.contains(&epoch) {
+            if latest_choice && (same_project || affected.contains(&epoch)) {
                 forget_file(app);
             }
             Err(UNWRITTEN.into())
@@ -303,7 +354,6 @@ fn forget_file(app: &mut EffectcraftApp) {
 pub(crate) fn poll(app: &mut EffectcraftApp, ctx: &egui::Context) {
     effectcraft_ui_egui::panels::unsaved::dismiss_replaced_question(app);
     cancel_replaced_continue(app);
-    drive_script_save(app);
     refresh(app);
     drive(app);
     if !app.hooks.browser_project_save_pending {
@@ -324,81 +374,108 @@ pub(crate) fn poll(app: &mut EffectcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// The legacy script engine cannot await a browser transaction. Keep its Save and any
-/// following replacement together until the exact browser-storage copy is confirmed.
-fn drive_script_save(app: &mut EffectcraftApp) {
-    if app.hooks.browser_storage_save_pending || STATE.with_borrow(|s| s.writing || s.continue_with.is_some()) {
-        return;
+/// Reject a full waiting queue before running the encoder. An otherwise empty queue can
+/// accept one large project; the table's permanent copies and the in-flight write are not waiting.
+pub(crate) fn begin_script_save() -> std::io::Result<u64> {
+    if crate::is_worker() {
+        return Err(std::io::Error::other("This worker has no browser file table"));
     }
-    let Some(save) = &mut app.session.browser_script_save else { return };
-    let Some(bytes) = save.bytes.take() else { return };
-    if save.epoch != app.session.script_ui.project_epoch {
-        script_save_failed(app, "The project changed before the script save.".into());
-        return;
+    let choice = begin_destination();
+    if crate::files::STORE.script_waiting_bytes() >= SCRIPT_WAITING_LIMIT {
+        return Err(crate::store::script_backlog_full());
     }
-    let name = crate::files::path_for(&save.name);
-    let download_name = name.trim_start_matches('/').to_owned();
-    if !crate::persist::durable() {
-        // Keep the download in a memory-only tab, but never treat it as a receipt or
-        // carry out the script's pending New or Close.
-        match crate::files::download(&download_name, &bytes) {
-            Ok(()) => {
-                app.session.browser_script_save = None;
-                app.session.mark_unsaved();
-                app.ui.status = UNCONFIRMED.into();
-                app.session.toast(UNCONFIRMED);
-            }
-            Err(error) => script_save_failed(app, crate::persist::js_err(error)),
+    Ok(choice)
+}
+
+/// The script can only run past Save once its bytes are reachable from the app's file table.
+pub(crate) fn stage_script(save: effectcraft_engine::BrowserScriptSave, owned: Option<(&str, u64)>) -> std::io::Result<(String, u64)> {
+    let effectcraft_engine::BrowserScriptSave { choice, epoch, revision, project, name, stored, bytes } = save;
+    let store = &crate::files::STORE;
+    let asked = crate::store::script_project_path(&name);
+    let size = bytes.len() as u64;
+    rules(&asked).and_then(|rules| rules.check(&asked, size).map_err(|error| error.to_string())).map_err(std::io::Error::other)?;
+    let basename = asked.rsplit('/').next().unwrap_or(&asked);
+    // Preserve the typed name when a script re-saves its exact collision copy.
+    let original = stored.then(|| store.project_name(&asked)).flatten();
+    let staged = store.stage_script_project(&asked, stored, owned, bytes.clone(), SCRIPT_WAITING_LIMIT)?;
+    store.remember_project_name(&staged.path, original.as_deref().unwrap_or(basename), &bytes);
+    STATE.with_borrow_mut(|state| {
+        if let Some(replaced) = staged.replaced {
+            state.script_writes.remove(&replaced);
         }
-        return;
-    }
-    let owned = app
-        .hooks
-        .browser_project_save_mirror
-        .as_ref()
-        .filter(|(path, _)| app.session.path.as_ref() == Some(path) && path == &name)
-        .map(|(path, version)| (path.as_str(), *version));
-    let bytes: Arc<[u8]> = bytes.into();
-    let (path, version) = crate::files::STORE.put_project_copy(&name, owned, bytes.clone());
-    let receipt = crate::persist::flushed();
-    wasm_bindgen_futures::spawn_local(async move {
-        let result = wasm_bindgen_futures::JsFuture::from(receipt).await.map_err(crate::persist::js_err);
-        crate::post(move |app| {
-            let Some(save) = app.session.browser_script_save.take() else { return };
-            if let Err(error) = result {
-                script_save_failed(app, error);
-                return;
-            }
-            if save.epoch != app.session.script_ui.project_epoch || !crate::files::get(&path).is_some_and(|data| Arc::ptr_eq(&data, &bytes)) {
-                script_save_failed(app, "The project or its browser file changed during the script save.".into());
-                return;
-            }
-            if let Err(error) = crate::files::download(&download_name, &bytes) {
-                script_save_failed(app, format!("The browser storage copy was written, but the download could not start: {}", crate::persist::js_err(error)));
-                return;
-            }
-            app.hooks.browser_project_save_name = None;
-            app.hooks.browser_project_save_mirror = Some((path.clone(), version));
-            app.session.browser_file_written(path, save.revision, save.project);
-            crate::storage::request_after_edit();
-            if app.session.revision != save.revision || app.session.is_dirty() {
-                app.session.toast(EARLIER);
-            } else if let Some(command) = save.after {
-                if let Err(error) = app.session.execute_for_script(command, json!({})) {
-                    app.ui.status = error.to_string();
-                }
+        state.script_writes.insert(staged.version, ScriptWrite { path: staged.path.clone(), choice, epoch, revision, bytes });
+        state.script_baseline = Some((staged.version, project));
+    });
+    crate::app::hold_for_project_save();
+    crate::storage::request_after_edit();
+    Ok((staged.path, staged.version))
+}
+
+pub(crate) fn script_write_finished(version: u64, result: Result<(), String>, durable: bool) {
+    crate::post(move |app| {
+        use effectcraft_ui_egui::i18n::{tr, tr_args};
+
+        let (write, baseline) = STATE.with_borrow_mut(|state| {
+            let baseline = if state.script_baseline.as_ref().is_some_and(|(entry, _)| *entry == version) {
+                state.script_baseline.take().map(|(_, project)| project)
             } else {
-                app.session.toast("Saved to Browser Storage. The download has started.");
-            }
+                None
+            };
+            (state.script_writes.remove(&version), baseline)
         });
+        let Some(ScriptWrite { path, choice, epoch, revision, bytes }) = write else { return };
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        if let Err(reason) = result {
+            // This exact version is still worth offering even though the write was refused.
+            // Starting the download does not confirm it or disarm the leave warning.
+            let mut message = tr_args("Could not store this version of {} in Browser Storage: {}.", &[&name, &reason]);
+            let download = match crate::files::download(name, &bytes) {
+                Ok(()) => tr(UNCONFIRMED).to_owned(),
+                Err(error) => tr_args("The download could not start: {}.", &[&crate::persist::js_err(error)]),
+            };
+            message.push(' ');
+            message.push_str(&download);
+            if crate::files::STORE.project_entry(&path) == Some((version, true)) {
+                message.push(' ');
+                message.push_str(tr("The copy remains in this tab."));
+            }
+            script_notice(app, message, true);
+            return;
+        }
+        let mut earlier = false;
+        let session = &mut app.session;
+        if durable && session.path.as_ref() == Some(&path) && crate::files::STORE.project_entry(&path) == Some((version, false)) {
+            let baseline = if session.browser_provisional_open == Some((version, session.revision)) {
+                Some((session.revision, Arc::clone(&session.project)))
+            } else if session.script_ui.project_epoch == epoch && session.browser_project_entry == Some(version) && current_destination(choice) {
+                baseline.map(|project| (revision, project))
+            } else {
+                None
+            };
+            if let Some((revision, project)) = baseline {
+                session.browser_file_written(path.clone(), revision, project);
+                earlier = session.is_dirty();
+                app.hooks.browser_project_save_name = None; // a script copy did not pick a physical file
+                app.hooks.browser_project_save_mirror = Some((path.clone(), version));
+            }
+        }
+        let download = crate::files::download(name, &bytes);
+        let (message, error) = match (durable, download) {
+            (true, Ok(())) => (tr_args("Saved {} to Browser Storage. The download has started.", &[&name]), false),
+            (false, Ok(())) => (format!("{}: {}", name, tr(UNCONFIRMED)), false),
+            (true, Err(error)) => {
+                (tr_args("Saved {} to Browser Storage, but the download could not start: {}", &[&name, &crate::persist::js_err(error)]), true)
+            }
+            (false, Err(error)) => (tr_args("{} is only in this tab; the download could not start: {}", &[&name, &crate::persist::js_err(error)]), true),
+        };
+        let message = if earlier { format!("{message} {}", tr(EARLIER)) } else { message };
+        script_notice(app, message, error);
     });
 }
 
-fn script_save_failed(app: &mut EffectcraftApp, error: String) {
-    app.session.browser_script_save = None;
-    let message = format!("Script save failed. The project is still open: {error}");
+fn script_notice(app: &mut EffectcraftApp, message: String, error: bool) {
     app.ui.status = message.clone();
-    app.session.events.push(effectcraft_engine::Event::Toast { message, error: true });
+    app.session.events.push(effectcraft_engine::Event::Toast { message, error });
 }
 
 fn cancel_replaced_continue(app: &mut EffectcraftApp) {

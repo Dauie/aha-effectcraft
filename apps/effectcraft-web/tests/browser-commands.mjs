@@ -132,14 +132,16 @@ export async function checkBrowserCommands(js) {
         if (this.download.startsWith('Script ')) downloads.set(this.download, fetch(this.href).then(response => response.text()));
         else click.call(this);
       };
-      const key = 'files/Script Refused.ecproj';
+      const refused = ['Script Refused First.ecproj', 'Script Refused Second.ecproj'];
+      const keys = refused.map(name => 'files/' + name);
       const target = backend === 'opfs' ? FileSystemFileHandle.prototype : IDBObjectStore.prototype;
       const method = backend === 'opfs' ? 'createWritable' : 'put';
       const originalWrite = target[method];
-      let failed = false;
+      const failed = new Set();
       target[method] = function (value, ...args) {
-        if (backend === 'opfs' ? this.name === encodeURIComponent(key) : value?.key === key) {
-          failed = true;
+        const key = keys.find(key => backend === 'opfs' ? this.name === encodeURIComponent(key) : value?.key === key);
+        if (key) {
+          failed.add(key);
           throw new DOMException('test refused storage write', 'QuotaExceededError');
         }
         return originalWrite.call(this, value, ...args);
@@ -148,11 +150,58 @@ export async function checkBrowserCommands(js) {
         const summary = () => exec('project.summary');
         const script = code => exec('script.run', {code});
         await effectcraft.flush();
-        await script('app.project.save(new File("/Script Refused.ecproj")); app.newProject();');
-        await wait(() => failed, 'script save never reached browser storage');
-        await wait(async () => (await request('ui.inspect')).ui.status?.includes('test refused storage write'), 'storage failure must be announced');
-        assert(!downloads.has('Script Refused.ecproj') && (await summary()).dirty && warns(), 'a failed script save downloaded or lost the open project');
-        assert((await exec('comp.info')).layers.some(layer => layer.name === 'Browser command witness'), 'failed script replacement lost the edit');
+        const run = await script('app.project.save(new File("/' + refused[0] + '")); app.project.items.addComp("Refused version two", 20, 20, 1, 1, 24); app.project.save(new File("/' + refused[1] + '")); app.newProject(); app.project.numItems;');
+        assert(run.ok && run.result === 0, 'after staging both copies New must really run');
+        await wait(() => failed.size === 2, 'both script saves must reach browser storage');
+        await wait(async () => {
+          const status = (await request('ui.inspect')).ui.status;
+          return status?.includes(refused[1]) && status.includes('test refused storage write') && status.includes('The download has started') && status.includes('copy remains in this tab');
+        }, 'storage failure must name the file, offer its download and explain that the copy is still in the app');
+        assert([...downloads.keys()].join('|') === refused.join('|'), 'failed writes must offer both exact downloads in script order');
+        assert(!(await summary()).items.length && warns(), 'the closed project has two unconfirmed copies and the tab must warn');
+        await wait(() => effectcraft.flush().then(() => true, () => false), 'ordinary pending writes must be drained before trying graphics-loss Reload');
+        const resource = performance.getEntriesByType('resource').map(row => new URL(row.name)).find(url => url.origin === location.origin && url.pathname.endsWith('/js/host.js'));
+        assert(resource, 'could not identify the shipped graphics-loss UI module');
+        const host = await import(resource.href);
+        const prepare = effectcraft.prepareReload;
+        let wouldReload = false;
+        // On the broken build, observe an unsafe approval but never actually navigate away.
+        effectcraft.prepareReload = async () => {
+          await prepare();
+          wouldReload = true;
+          throw new Error('test stopped an unsafe reload');
+        };
+        try {
+          host.showDeviceLost('test: device lost', true);
+          const notice = document.getElementById('device-lost');
+          assert(notice, 'graphics-loss Reload was not offered');
+          const reload = [...notice.querySelectorAll('button')].find(button => button.textContent === 'Reload');
+          assert(reload, 'graphics-loss panel did not contain its Reload button');
+          reload.click();
+          await wait(() => reload.textContent === 'Try Reload Again', 'reload refusal was not shown');
+          assert(!wouldReload && refused.every(name => notice.textContent.includes(name)) && warns(), 'graphics-loss Reload approved losing the script copies or hid their names');
+        } finally {
+          effectcraft.prepareReload = prepare;
+          document.getElementById('device-lost')?.remove();
+        }
+        for (const [i, name] of refused.entries()) {
+          const bytes = await downloads.get(name);
+          assert(bytes?.includes('Browser command witness') && bytes.includes('Refused version two') === Boolean(i), 'storage failure offered the wrong bytes for ' + name);
+          const listed = effectcraft.files().some(entry => entry.path === '/' + name);
+          assert(listed, 'the person must be able to find ' + name);
+          const opened = await invoke('file.openRecent', {path: '/' + name});
+          if (i) {
+            assert(opened.dialog === 'unsavedChanges', 'another unconfirmed copy must still ask before it is closed');
+            const discard = 'dialog.unsaved.dontSave';
+            await wait(async () => (await request('ui.elements', {prefix: discard})).some(row => row.id === discard), 'Open Recent did not ask about the first copy');
+            await request('ui.click', {id: discard});
+          }
+          await wait(async () => (await summary()).path === '/' + name, 'Open Recent did not find ' + name);
+          const restored = await summary();
+          assert(restored.path === '/' + name && restored.dirty && restored.items.some(item => item.name === 'Refused version two') === Boolean(i), 'could not reopen the exact unsaved copy ' + name);
+        }
+        await script('app.open(new File("/' + refused[0] + '"));');
+        await wait(async () => (await summary()).path === '/' + refused[0], 'return to first copy for the successful save');
       } finally {
         target[method] = originalWrite;
         HTMLAnchorElement.prototype.click = click;
@@ -166,11 +215,15 @@ export async function checkBrowserCommands(js) {
         await exec('script.run', {code: 'app.project.save(new File("/Script New.ecproj")); app.newProject();'});
         await wait(() => downloads.has('Script New.ecproj'), 'Save followed by New must download after the browser write');
         assert((await downloads.get('Script New.ecproj')).includes('Browser command witness'), 'the script download lost the outgoing edit');
-        await wait(async () => !(await exec('project.summary')).items.length, 'New never followed the storage receipt');
+        await wait(async () => !(await exec('project.summary')).items.length, 'New did not run after the Script New copy was staged');
+        for (const name of refused) effectcraft.removeStored('/' + name); // Both were reopened above; no longer at risk.
         await exec('file.open', {path: '/Script New.ecproj'});
         await exec('layer.newSolid', {name: 'Script close witness'});
+        const beforeClose = downloads.get('Script New.ecproj');
         await exec('script.run', {code: 'app.project.close(CloseOptions.SAVE_CHANGES);'});
-        await wait(async () => !(await exec('project.summary')).items.length, 'Close never followed the storage receipt');
+        await wait(async () => !(await exec('project.summary')).items.length, 'Close did not run after the edited copy was staged');
+        await wait(() => downloads.get('Script New.ecproj') !== beforeClose && !warns(), 'confirmed Close copy must offer its bytes and eventually release the tab warning');
+        assert((await downloads.get('Script New.ecproj')).includes('Script close witness'), 'Close offered the earlier bytes');
         const stored = effectcraft.readFile('/Script New.ecproj');
         assert(stored && new TextDecoder().decode(stored).includes('Script close witness'), 'Close must keep the latest project in browser storage');
       } finally {
@@ -213,17 +266,36 @@ export async function checkMemoryScriptSave(js) {
       else click.call(this);
     };
     try {
-      for (const [suffix, after] of [['New', 'app.newProject()'], ['Close', 'app.project.close(CloseOptions.DO_NOT_SAVE_CHANGES)']]) {
-        const name = 'Script Memory ' + suffix + '.ecproj';
-        await exec('script.run', {code: 'app.project.save(new File("/' + name + '")); ' + after + ';'});
-        for (let i = 0; i < 150 && !downloads.has(name); i++) await new Promise(resolve => setTimeout(resolve, 20));
-        assert((await downloads.get(name))?.includes(witness), 'memory-only Save did not download the captured bytes before ' + suffix);
-        assert((await exec('project.summary')).dirty && (await exec('comp.info')).layers.some(layer => layer.name === witness), suffix + ' discarded an unsaved project');
-        const status = (await effectcraft.request('ui.inspect')).ui.status;
-        assert(status?.includes("can't check whether it was kept"), 'download must be reported as unconfirmed');
-        assert(!effectcraft.files().some(file => file.path === '/' + name), 'download-only save changed the browser file table');
+      const names = ['Script Memory First.ecproj', 'Script Memory Second.ecproj'];
+      const run = await exec('script.run', {code: 'app.project.save(new File("/' + names[0] + '")); app.project.items.addComp("Memory version two", 20, 20, 1, 1, 24); app.project.save(new File("/' + names[1] + '")); app.project.close(CloseOptions.DO_NOT_SAVE_CHANGES); app.project.numItems;'});
+      assert(run.ok && run.result === 0, 'after staging both copies Close must really run');
+      for (let i = 0; i < 150 && downloads.size < 2; i++) await new Promise(resolve => setTimeout(resolve, 20));
+      assert(!window.dispatchEvent(new Event('beforeunload', {cancelable: true})), 'the leave warning must remain armed after Close');
+      const status = (await effectcraft.inspect()).ui.status;
+      assert(status?.includes(names[1]) && status.includes("can't check whether it was kept"), 'the unconfirmed download must name the file');
+      for (const [i, name] of names.entries()) {
+        const bytes = await downloads.get(name);
+        assert(bytes?.includes(witness) && bytes.includes('Memory version two') === Boolean(i), 'wrong memory-only download for ' + name);
+        assert(effectcraft.files().some(file => file.path === '/' + name), 'both saves must be reachable in the app');
+        const opened = await effectcraft.request('ui.menu.invoke', {id: 'file.openRecent', params: {path: '/' + name}});
+        if (i) {
+          assert(opened.dialog === 'unsavedChanges', 'opening the second copy must ask about the first unconfirmed copy');
+          const id = 'dialog.unsaved.dontSave';
+          for (let attempt = 0; attempt < 150; attempt++) {
+            if ((await effectcraft.request('ui.elements', {prefix: id})).some(row => row.id === id)) break;
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          await effectcraft.request('ui.click', {id});
+        }
+        let restored;
+        for (let attempt = 0; attempt < 150; attempt++) {
+          restored = await exec('project.summary');
+          if (restored.path === '/' + name) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        assert(restored.path === '/' + name && restored.dirty && restored.items.some(item => item.name === 'Memory version two') === Boolean(i), 'could not reopen the exact unsaved copy ' + name);
       }
-      return {downloaded: [...downloads.keys()], dirty: true};
+      return {downloaded: [...downloads.keys()], dirty: true, reopened: names};
     } finally {
       HTMLAnchorElement.prototype.click = click;
     }

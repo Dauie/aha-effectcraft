@@ -47,7 +47,7 @@ pub const SAVE_IN_PROGRESS: &str = "A project save is already in progress.";
 /// Even a clean project must stay open until its browser write returns.
 #[cfg(target_arch = "wasm32")]
 pub fn check_pending_write(app: &EffectcraftApp, id: &str) -> Result<(), String> {
-    if (app.hooks.browser_project_save_pending || app.session.browser_script_save.is_some()) && (CLOSING.contains(&id) || id == "app.quit") {
+    if app.hooks.browser_project_save_pending && (CLOSING.contains(&id) || id == "app.quit") {
         return Err(SAVE_IN_PROGRESS.into());
     }
     Ok(())

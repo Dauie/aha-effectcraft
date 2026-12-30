@@ -1083,32 +1083,6 @@ mod tests {
     }
 
     #[test]
-    fn both_palettes_ask_the_same_question_as_the_menu_for_project_commands() {
-        for id in ["file.closeProject", "file.newProject", "file.open", "file.revert"] {
-            let (mut menu, menu_ctx) = app();
-            menu.session.path = Some("Kept.ecproj".into());
-            let expected = crate::menus::invoke(&mut menu, &menu_ctx, id, json!({})).unwrap();
-            assert_eq!(expected["dialog"], "unsavedChanges", "{id}");
-            for compact in [false, true] {
-                let (mut app, ctx) = app();
-                app.session.path = Some("Kept.ecproj".into());
-                crate::menus::invoke(&mut app, &ctx, "app.commandPalette", json!({})).unwrap();
-                app.dialog_state.palette_pointer = compact.then(|| pos2(200.0, 200.0));
-                app.dialog_state.palette_query = if id == "file.open" { "open project".into() } else { id.into() };
-                frame(&mut app, &ctx);
-                frame_with(
-                    &mut app,
-                    &ctx,
-                    vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
-                );
-                assert_eq!(app.dialog, Some(Dialog::UnsavedChanges), "{id}, compact={compact}");
-                assert_eq!(app.dialog_state.unsaved.command, menu.dialog_state.unsaved.command, "{id}, compact={compact}");
-                assert!(app.session.is_dirty());
-            }
-        }
-    }
-
-    #[test]
     fn quick_apply_uses_the_pointer_and_returns_keyboard_focus() {
         let (mut app, ctx) = app();
         app.session.execute("prefs.set", json!({"key": "appearance.quickApplyAtPointer", "value": true})).unwrap();

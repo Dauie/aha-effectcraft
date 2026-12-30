@@ -739,20 +739,20 @@ pub(super) fn file_dialog(app: &mut EffectcraftApp, id: &str, params: &Value) ->
             f().map(Value::from)
         }
         Ask::Import(more) => {
-            let Some(f) = app.hooks.pick_files.as_ref() else { return Some(Err("no file dialog available (pass `paths`)".into())) };
-            picked_value(key, f(&importable(more)))
+            let Some(paths) = app.pick_files(&importable(more)) else { return Some(Err("no file dialog available (pass `paths`)".into())) };
+            picked_value(key, paths)
         }
         Ask::OpenProject => {
             let Some(f) = app.hooks.pick_open_project.as_ref() else { return Some(Err("no file dialog available (pass `path`)".into())) };
             f().map(|s| json!(s))
         }
         Ask::Open(exts) => {
-            let Some(f) = app.hooks.pick_files.as_ref() else { return Some(Err("no file dialog available (pass `path`)".into())) };
-            f(exts).first().map(|s| json!(s))
+            let Some(paths) = app.pick_files(exts) else { return Some(Err("no file dialog available (pass `path`)".into())) };
+            paths.first().map(|s| json!(s))
         }
         Ask::OpenFootage(more) => {
-            let Some(f) = app.hooks.pick_files.as_ref() else { return Some(Err("no file dialog available (pass `path`)".into())) };
-            f(&footage(more)).first().map(|s| json!(s))
+            let Some(paths) = app.pick_files(&footage(more)) else { return Some(Err("no file dialog available (pass `path`)".into())) };
+            paths.first().map(|s| json!(s))
         }
         Ask::Save(default) => {
             let Some(picked) = app.hooks.save_dialog(&default) else { return Some(Err("no file dialog available (pass `path`)".into())) };

@@ -1292,7 +1292,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 // The registry's file types for the task (`.pt`, `.task`).
                 let mut exts: Vec<&str> = effectcraft_engine::segment::models(task).filter_map(|m| m.file_name.rsplit_once('.').map(|x| x.1)).collect();
                 exts.dedup();
-                let picked = app.hooks.pick_files.as_ref().map(|f| f(&exts)).unwrap_or_default();
+                let picked = app.pick_files(&exts).unwrap_or_default();
                 let cmd = if task == Task::Face { "face.model.install" } else { "roto.model.install" };
                 if let Some(path) = picked.into_iter().next()
                     && let Err(e) = crate::menus::invoke(app, ctx, cmd, json!({"path": path}))

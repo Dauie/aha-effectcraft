@@ -121,7 +121,10 @@ pub struct Session {
     /// snapshot, so undoing back to the saved state clears the modified mark.
     pub saved_project: Arc<Project>,
     #[cfg(target_arch = "wasm32")]
-    pub browser_script_save: Option<BrowserScriptSave>,
+    pub browser_project_entry: Option<u64>,
+    /// When an unconfirmed table copy was opened: (its entry version, opening revision).
+    #[cfg(target_arch = "wasm32")]
+    pub browser_provisional_open: Option<(u64, u64)>,
     pub path: Option<String>,
     /// Size + mtime of `path` as last opened/saved by this session. The project watcher uses it
     /// to tell its own writes from an external edit.
@@ -329,16 +332,16 @@ pub type CommandGate = Arc<dyn Fn(&mut Session, &str, &Value) -> std::result::Re
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScriptCalls(u32);
 
-/// A synchronous script's save handed to the browser's asynchronous storage host. The entry
-/// stays in the session through the receipt; taking its bytes starts the write exactly once.
+/// A synchronous script's exact outgoing version, handed to the browser file table.
 #[cfg(target_arch = "wasm32")]
 pub struct BrowserScriptSave {
+    pub choice: u64,
     pub epoch: u64,
     pub revision: u64,
     pub project: Arc<Project>,
     pub name: String,
-    pub bytes: Option<Vec<u8>>,
-    pub after: Option<&'static str>,
+    pub stored: bool,
+    pub bytes: Arc<[u8]>,
 }
 
 /// A thumbnail render ([`Session::thumbnail_job`]): (width, height, RGBA8).
@@ -395,7 +398,9 @@ impl Default for Session {
             ime_revision: commands::text_edit::next_ime_revision().unwrap_or(u64::MAX),
             saved_revision: 0,
             #[cfg(target_arch = "wasm32")]
-            browser_script_save: None,
+            browser_project_entry: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_provisional_open: None,
             path: None,
             project_stamp: None,
             project_stamp_unverified: false,

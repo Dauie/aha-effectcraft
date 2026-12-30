@@ -97,7 +97,7 @@ fn read_snapshot(app: &mut EffectcraftApp, file: web_sys::File, saved: bool) {
     }
     let version = OpenVersion::of(app);
     files::read_picked(vec![file], move |read| {
-        app::post(move |app| {
+        app::post_after_tick(move |app| {
             if !still_current(app, version) {
                 app.ui.status = CHANGED.into();
                 return;
@@ -124,7 +124,7 @@ fn read_handle(app: &mut EffectcraftApp, file: OpenFile) {
     };
     wasm_bindgen_futures::spawn_local(async move {
         let read = browser_write_queue::read_open(file, rules.max_bytes).await;
-        app::post(move |app| {
+        app::post_after_tick(move |app| {
             if !still_current(app, version) {
                 app.ui.status = CHANGED.into();
                 return;

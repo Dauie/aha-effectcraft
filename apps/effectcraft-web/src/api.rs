@@ -118,25 +118,42 @@ impl Drop for IntakeReply {
 /// Open a project or import media using the same path as a file selected in the editor.
 /// Resolves with the actual table path, including any collision suffix.
 #[wasm_bindgen(js_name = addFile)]
-pub fn add_file(name: String, data: js_sys::Uint8Array) -> js_sys::Promise {
+pub fn add_file(name: String, read: js_sys::Function) -> js_sys::Promise {
+    use wasm_bindgen::JsCast as _;
+
     let name = crate::files::path_for(&name).trim_start_matches('/').to_owned();
-    let bytes: std::sync::Arc<[u8]> = data.to_vec().into();
     js_sys::Promise::new(&mut |resolve, reject| {
-        let files = vec![(name.clone(), bytes.clone())];
-        let mut settled = IntakeReply(Some(reject.clone()));
+        let name = name.clone();
+        let read = read.clone();
+        let mut settled = IntakeReply(Some(reject));
+        // Enqueue before starting the read, so a replacement requested in the same JS turn
+        // cannot become the target of these bytes.
         crate::post(move |app| {
-            crate::app::ingest(app, Ok(files), move |result| {
-                let reject = settled.0.take();
-                match result {
-                    Ok(path) => {
-                        let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str(&path));
-                    }
-                    Err(error) => {
-                        if let Some(reject) = reject {
-                            let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error));
-                        }
-                    }
+            let epoch = app.session.script_ui.project_epoch;
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = async {
+                    let pending = read.call0(&JsValue::NULL)?;
+                    let result = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&pending)).await?;
+                    let bytes = result.dyn_into::<js_sys::Uint8Array>()?.to_vec().into();
+                    Ok(vec![(name, bytes)])
                 }
+                .await
+                .map_err(crate::persist::js_err);
+                crate::app::post_after_tick(move |app| {
+                    crate::app::ingest(app, epoch, result, move |result| {
+                        let reject = settled.0.take();
+                        match result {
+                            Ok(path) => {
+                                let _ = resolve.call1(&JsValue::NULL, &JsValue::from_str(&path));
+                            }
+                            Err(error) => {
+                                if let Some(reject) = reject {
+                                    let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error));
+                                }
+                            }
+                        }
+                    });
+                });
             });
         });
     })
@@ -167,7 +184,7 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
     js_sys::Promise::new(&mut |resolve, reject| {
         let path = path.clone();
         crate::post(move |app| {
-            if app.hooks.browser_project_save_pending || app.session.browser_script_save.is_some() {
+            if app.hooks.browser_project_save_pending || crate::project_save::scripts_writing() {
                 let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(effectcraft_ui_egui::panels::unsaved::SAVE_IN_PROGRESS));
                 return;
             }
@@ -186,6 +203,8 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
                 let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error));
                 return;
             }
+            let choice = crate::project_save::begin_destination();
+            let original = (session.path.as_deref() == Some(p.as_str())).then(|| crate::files::STORE.project_name(&p)).flatten();
             let delivered: std::sync::Arc<[u8]> = match session.browser_project_text(&p) {
                 Ok(text) => text.into_bytes().into(),
                 Err(error) => {
@@ -201,6 +220,9 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
             app.hooks.browser_project_save_pending = true;
             crate::app::hold_for_project_save();
             crate::files::put(&p, delivered.clone());
+            if let Some(original) = original {
+                crate::files::STORE.remember_project_name(&p, &original, &delivered);
+            }
             let receipt = crate::persist::flushed();
             wasm_bindgen_futures::spawn_local(async move {
                 let written = wasm_bindgen_futures::JsFuture::from(receipt).await;
@@ -217,6 +239,13 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
                         return;
                     }
                     let bytes = delivered.len();
+                    if !crate::project_save::current_destination(choice) {
+                        let message = effectcraft_ui_egui::i18n::tr_args("{} was written and holds an earlier version.", &[&p]);
+                        app.ui.status = message.clone();
+                        app.session.toast(message);
+                        let _ = resolve.call1(&JsValue::NULL, &to_js(&json!({"path": p, "bytes": bytes, "earlierVersion": true})));
+                        return;
+                    }
                     app.session.browser_file_written(p.clone(), revision, project);
                     let earlier = app.session.is_dirty();
                     app.session.toast(if earlier {
@@ -271,10 +300,18 @@ pub fn prepare_reload() -> js_sys::Promise {
     js_sys::Promise::new(&mut |resolve, reject| crate::app::post_after_tick(move |app| backup_for_reload(app, resolve, reject)))
 }
 
+fn reload_blocked(app: &effectcraft_ui_egui::EffectcraftApp) -> Option<String> {
+    if crate::files::STORE.has_unconfirmed_script_files() {
+        crate::app::hold_for_project_save();
+        let names = crate::files::STORE.unconfirmed_script_paths().join(", ");
+        return Some(effectcraft_ui_egui::i18n::tr_args("These script saves are only in this tab: {}. Keep copies before reloading.", &[&names]));
+    }
+    (!crate::persist::durable() || app.hooks.browser_project_save_pending).then(|| "The project cannot be backed up right now.".into())
+}
+
 fn backup_for_reload(app: &effectcraft_ui_egui::EffectcraftApp, resolve: js_sys::Function, reject: js_sys::Function) {
-    let can_back_up = |app: &effectcraft_ui_egui::EffectcraftApp| crate::persist::durable() && !app.hooks.browser_project_save_pending;
-    if !can_back_up(app) {
-        let _ = reject.call1(&JsValue::NULL, &JsValue::from_str("The project cannot be backed up right now."));
+    if let Some(reason) = reload_blocked(app) {
+        let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&reason));
         return;
     }
     let key = |s: &effectcraft_engine::Session| (s.script_ui.project_epoch, s.revision, s.path.clone(), s.is_dirty());
@@ -287,7 +324,9 @@ fn backup_for_reload(app: &effectcraft_ui_egui::EffectcraftApp, resolve: js_sys:
             return;
         }
         crate::app::post_after_tick(move |app| {
-            if !can_back_up(app) || backing_up != key(&app.session) {
+            if let Some(reason) = reload_blocked(app) {
+                let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&reason));
+            } else if backing_up != key(&app.session) {
                 backup_for_reload(app, resolve, reject);
             } else {
                 let _ = resolve.call0(&JsValue::NULL);

@@ -12,15 +12,10 @@ function pageApi(ec) { return {
   files: () => ec.files(),
   readFile: (path) => ec.readFile(path),
   addFile: async (fileOrUrl, name) => {
-    let bytes;
     if (typeof fileOrUrl === "string") {
-      bytes = new Uint8Array(await (await fetch(fileOrUrl)).arrayBuffer());
-      name = name ?? fileOrUrl.split("/").pop();
-    } else {
-      bytes = new Uint8Array(await fileOrUrl.arrayBuffer());
-      name = name ?? fileOrUrl.name;
+      return ec.addFile(name ?? fileOrUrl.split("/").pop(), async () => new Uint8Array(await (await fetch(fileOrUrl)).arrayBuffer()));
     }
-    return ec.addFile(name, bytes);
+    return ec.addFile(name ?? fileOrUrl.name, async () => new Uint8Array(await fileOrUrl.arrayBuffer()));
   },
   info: () => ({
     ...ec.info(),

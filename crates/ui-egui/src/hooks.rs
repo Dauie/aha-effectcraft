@@ -52,6 +52,9 @@ pub struct Hooks {
     /// the Linux desktop portal); without it, what egui reports.
     pub system_theme: Option<SystemThemeFn>,
     pub pick_files: Option<Box<dyn Fn(&[&str]) -> Vec<String>>>,
+    /// A browser read starts at this project, not the project present when the bytes arrive.
+    #[cfg(target_arch = "wasm32")]
+    pub browser_pick_files: Option<fn(u64, &[&str])>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     pub pick_open_project: Option<Box<dyn Fn() -> Option<String>>>,
     /// Starts a specific menu Open picker, with one-shot consent when Don't Save was pressed.
@@ -108,6 +111,17 @@ pub struct Hooks {
     /// it to look at the interface while the compositor is still being prepared, or make it
     /// panic to check that a failing build never reaches the UI thread.
     pub before_gpu_build: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl EffectcraftApp {
+    pub(crate) fn pick_files(&self, exts: &[&str]) -> Option<Vec<String>> {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(pick) = self.hooks.browser_pick_files {
+            pick(self.session.script_ui.project_epoch, exts);
+            return Some(Vec::new());
+        }
+        self.hooks.pick_files.as_ref().map(|pick| pick(exts))
+    }
 }
 
 impl Hooks {

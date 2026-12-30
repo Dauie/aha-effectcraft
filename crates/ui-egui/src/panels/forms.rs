@@ -1081,9 +1081,9 @@ pub fn show_form(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
         && let Some(FieldKind::Path { value, exts }) = f.fields.get_mut(i).map(|f| &mut f.kind)
     {
         let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
-        match app.hooks.pick_files.as_ref() {
-            Some(pick) => {
-                if let Some(path) = pick(&exts).into_iter().next() {
+        match app.pick_files(&exts) {
+            Some(paths) => {
+                if let Some(path) = paths.into_iter().next() {
                     *value = path;
                 }
             }
