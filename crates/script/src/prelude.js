@@ -2030,8 +2030,12 @@ Project.prototype = {
   saveAs: function (file) { return this.save(file); },
   saveWithDialog: function () { if (this.file) return this.save(); return false; },
   close: function (opt) {
-    if (opt === CloseOptions.SAVE_CHANGES && this.file) this.save();
-    __call("file.newProject", {});
+    var save = opt === CloseOptions.SAVE_CHANGES;
+    var named = save && !!this.file;
+    if (named) this.save();
+    // The browser also stores an untitled project before replacing it. The desktop's New
+    // ignores the extra flag and retains its existing scripting behaviour.
+    __call("file.newProject", save && !named ? { saveUnnamed: true } : {});
     return true;
   },
   importFile: function (opts) {

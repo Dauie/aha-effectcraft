@@ -265,7 +265,8 @@ impl<H: Clone + PartialEq, W: Clone> Ledger<H, W> {
     }
 
     /// Without confirmed identity, retain only owners that the picker definitely did not touch.
-    fn invalidate_picker(&mut self, handle: &H, compared: &Compared<H>) -> Vec<u64> {
+    /// The document asked for another file, so its next Save asks again: never back to the old one.
+    fn invalidate_picker(&mut self, intent: Intent, handle: &H, compared: &Compared<H>) -> Vec<u64> {
         let mut affected = Vec::new();
         for file in &mut self.files {
             if Self::same_file(file, handle, compared) != Some(false) {
@@ -273,6 +274,10 @@ impl<H: Clone + PartialEq, W: Clone> Ledger<H, W> {
                 if let Some(owner) = file.owner.take() {
                     affected.push(owner.document);
                 }
+            } else if let Some(owner) = &mut file.owner
+                && Some(owner.document) == intent.document()
+            {
+                owner.reusable_name = None;
             }
         }
         affected
@@ -554,7 +559,7 @@ mod browser {
                     match report {
                         Outcome::File { name, suggested_name, .. } => Outcome::File { name, suggested_name, displaced: previous },
                         rest => match picker {
-                            Some((handle, compared)) => Outcome::PickerUnwritten { affected: l.invalidate_picker(&handle, &compared) },
+                            Some((handle, compared)) => Outcome::PickerUnwritten { affected: l.invalidate_picker(req.intent, &handle, &compared) },
                             None => rest,
                         },
                     }

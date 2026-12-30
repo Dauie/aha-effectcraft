@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { checkBrowserSaveReceipt, checkSaveCancel } from "./save-cancel.mjs";
 import { checkMediaBrowserProjectCollisions, checkProjectIntake, checkProjectTemplateControls } from "./project-intake.mjs";
-import { checkBrowserCommands, checkRenderOutputCollisions } from "./browser-commands.mjs";
+import { checkBrowserCommands, checkMemoryScriptSave, checkRenderOutputCollisions } from "./browser-commands.mjs";
 import { checkJointSave } from "./joint-save.mjs";
 
 const arg = (k, d) => {
@@ -658,6 +658,12 @@ try {
   const copy = await waitDownload(name => name === "Browser Command Copy.ecproj");
   check(JSON.parse(readFileSync(join(downloads, copy.name), "utf8")), "Save a Copy wrote a readable project file");
   report.steps.jointSave = await checkJointSave(js);
+  const memoryUrl = new URL(url);
+  memoryUrl.searchParams.set("storage", "memory");
+  await send("Page.navigate", { url: memoryUrl.href });
+  await until(`location.href === ${JSON.stringify(memoryUrl.href)}`);
+  await ready();
+  report.steps.memoryScriptSave = await checkMemoryScriptSave(js);
 } catch (e) {
   failed = true;
   report.error = String(e?.stack || e);

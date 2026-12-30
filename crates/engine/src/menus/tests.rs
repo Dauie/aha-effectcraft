@@ -92,6 +92,20 @@ fn command_menu_paths_and_labels_agree_with_the_tree() {
 }
 
 #[test]
+fn help_restores_reference_rows_but_not_the_general_help_shortcut() {
+    for mac in [true, false] {
+        let entries = platform_entries(mac);
+        let help: Vec<_> = entries.iter().filter(|(_, entry)| entry.command == "help.docs").collect();
+        assert!(help.iter().all(|(path, _)| path.iter().map(String::as_str).eq(["Help"])));
+        assert_eq!(
+            help.iter().map(|(_, entry)| (entry.label.as_str(), entry.params["page"].as_str())).collect::<Vec<_>>(),
+            [("Scripting Help...", Some("scripting")), ("Expression Reference...", Some("expressions")), ("Effect Reference...", Some("effects"))]
+        );
+        assert!(crate::commands::find("help.docs").is_some_and(|spec| spec.shortcut.is_none()));
+    }
+}
+
+#[test]
 fn dialog_labels_use_ascii_ellipsis() {
     for (_, e) in platform_entries(true) {
         assert!(!e.label.contains('…'), "`{}` uses a Unicode ellipsis; AE's menus use \"...\"", e.label);

@@ -56,7 +56,7 @@ pub struct Hooks {
     pub pick_open_project: Option<Box<dyn Fn() -> Option<String>>>,
     /// Starts a specific menu Open picker, with one-shot consent when Don't Save was pressed.
     #[cfg(target_arch = "wasm32")]
-    pub browser_open_project: Option<fn(&mut crate::EffectcraftApp, Option<crate::panels::unsaved::OpenVersion>)>,
+    pub browser_open_project: Option<fn(&mut crate::EffectcraftApp, Option<crate::panels::unsaved::OpenVersion>, bool)>,
     /// A picked or dropped project held until the unsaved-changes prompt accepts Open.
     #[cfg(target_arch = "wasm32")]
     pub(crate) dropped_project: Option<(u64, Box<dyn FnOnce(&mut crate::EffectcraftApp, bool)>)>,

@@ -106,6 +106,10 @@ pub struct ExportResult {
     pub timing: Option<RenderTiming>,
 }
 
+/// A preview's report and the files to download together (a sequence can contain many).
+#[cfg(target_arch = "wasm32")]
+pub type PreviewFiles = (ExportResult, Vec<(String, Vec<u8>)>);
+
 /// Encodes render queue items (implemented by the export layer).
 pub trait Exporter: Send + Sync {
     /// Formats this build can write.
@@ -120,9 +124,9 @@ pub trait Exporter: Send + Sync {
     /// a cancelled export removes the files it opened for that output and returns `Err("cancelled")`.
     /// Completed earlier queue items and unrelated files must be preserved.
     fn export(&self, job: &ExportJob, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<ExportResult, String>;
-    /// Encode a single browser preview without writing to the regular render sink.
+    /// Encode a browser preview without writing to the regular render sink.
     #[cfg(target_arch = "wasm32")]
-    fn preview_bytes(&self, _job: &ExportJob) -> Result<(ExportResult, Vec<u8>), String> {
+    fn preview_files(&self, _job: &ExportJob) -> Result<PreviewFiles, String> {
         Err("Browser preview downloads are not available from this exporter".into())
     }
     /// [`Exporter::export`] as a future: renders whose GPU readbacks are deferred (a browser

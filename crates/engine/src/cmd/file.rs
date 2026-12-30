@@ -128,13 +128,24 @@ impl Session {
     }
 }
 
-/// Legacy script Save is a download; only the browser adapter can confirm a file write.
+/// JS scripts run synchronously. Capture their bytes now, but let the browser host wait for
+/// the storage transaction before it offers the download or runs a queued New/Close.
 #[cfg(target_arch = "wasm32")]
 fn save_to(s: &mut Session, path: &str) -> Result<Value> {
-    let text = file_text(s, path)?;
-    s.services.download_file(path, text.as_bytes()).map_err(|e| EngineError::Other(format!("cannot download {path}: {e}")))?;
-    s.toast(crate::services::DOWNLOAD_UNCONFIRMED);
-    Ok(json!({"downloaded": path, "bytes": text.len()}))
+    if s.browser_script_save.is_some() {
+        return Err(EngineError::Other("A script save is already in progress.".into()));
+    }
+    let bytes = file_text(s, path)?.into_bytes();
+    let len = bytes.len();
+    s.browser_script_save = Some(crate::BrowserScriptSave {
+        epoch: s.script_ui.project_epoch,
+        revision: s.revision,
+        project: std::sync::Arc::clone(&s.project),
+        name: path.to_owned(),
+        bytes: Some(bytes),
+        after: None,
+    });
+    Ok(json!({"pending": true, "path": path, "bytes": len}))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -159,7 +170,10 @@ fn save_to(s: &mut Session, path: &str) -> Result<Value> {
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = str_p(p, "path").map(str::to_string).or_else(|| s.path.clone()).ok_or_else(|| bad("file.save", "no path: use file.saveAs {path}"))?;
+    let path = str_p(p, "path").map(str::to_owned).or_else(|| s.path.clone());
+    #[cfg(target_arch = "wasm32")]
+    let path = path.or_else(|| s.running_for_script().then(|| format!("/{}.ecproj", s.project_name())));
+    let path = path.ok_or_else(|| bad("file.save", "no path: use file.saveAs {path}"))?;
     save_to(s, &path)
 }
 

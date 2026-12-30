@@ -120,6 +120,8 @@ pub struct Session {
     /// The project as last opened or saved: the project is unmodified while it is this very
     /// snapshot, so undoing back to the saved state clears the modified mark.
     pub saved_project: Arc<Project>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_script_save: Option<BrowserScriptSave>,
     pub path: Option<String>,
     /// Size + mtime of `path` as last opened/saved by this session. The project watcher uses it
     /// to tell its own writes from an external edit.
@@ -327,6 +329,18 @@ pub type CommandGate = Arc<dyn Fn(&mut Session, &str, &Value) -> std::result::Re
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScriptCalls(u32);
 
+/// A synchronous script's save handed to the browser's asynchronous storage host. The entry
+/// stays in the session through the receipt; taking its bytes starts the write exactly once.
+#[cfg(target_arch = "wasm32")]
+pub struct BrowserScriptSave {
+    pub epoch: u64,
+    pub revision: u64,
+    pub project: Arc<Project>,
+    pub name: String,
+    pub bytes: Option<Vec<u8>>,
+    pub after: Option<&'static str>,
+}
+
 /// A thumbnail render ([`Session::thumbnail_job`]): (width, height, RGBA8).
 pub type ThumbnailJob = Box<dyn FnOnce() -> Option<(u32, u32, Vec<u8>)> + Send>;
 
@@ -380,6 +394,8 @@ impl Default for Session {
             // A fresh session gets its own process-monotonic stamp even before its first edit.
             ime_revision: commands::text_edit::next_ime_revision().unwrap_or(u64::MAX),
             saved_revision: 0,
+            #[cfg(target_arch = "wasm32")]
+            browser_script_save: None,
             path: None,
             project_stamp: None,
             project_stamp_unverified: false,

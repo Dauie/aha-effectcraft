@@ -62,7 +62,11 @@ export async function checkJointSave(js) {
       assert(options.excludeAcceptAllOption && options.types[0].accept['application/octet-stream'][0] === '.ecproj', 'Save must offer the project suffix');
       return Promise.resolve(handle(next));
     };
-    window.showOpenFilePicker = () => new Promise(resolve => { openPicker = resolve; });
+    let openNeedsGesture = false;
+    window.showOpenFilePicker = () => {
+      if (openNeedsGesture) return Promise.reject(new DOMException('activation required', 'SecurityError'));
+      return new Promise(resolve => { openPicker = resolve; });
+    };
     window.confirm = () => { prompts++; return false; };
     try {
       await edit('First snapshot');
@@ -146,9 +150,15 @@ export async function checkJointSave(js) {
       await click('dialog.unsaved.save');
       await closed(3);
       const oldReads = reads;
+      openNeedsGesture = true;
       writing.finish();
-      await wait(() => openPicker, 'picker must follow the confirmed save');
-      assert(reads === oldReads, 'Open read while the write ran');
+      const openContinue = 'dialog.browserOpen.continue';
+      await wait(() => button(openContinue), 'Open must offer a new gesture after the confirmed save');
+      assert(!openPicker && reads === oldReads, 'Open picked or read without a new gesture');
+      openNeedsGesture = false;
+      await click(openContinue);
+      await wait(() => openPicker, 'Continue must open the picker');
+      assert(reads === oldReads, 'Open read before the user selected a file');
       openPicker([handle(1)]);
       openPicker = null;
       await wait(() => reads === oldReads + 1, 'same-file Open must read fresh bytes');
@@ -199,7 +209,36 @@ export async function checkJointSave(js) {
       await run('file.closeProject');
       await wait(() => button(discard), 'next Close uses the unsaved guard');
       await click('dialog.unsaved.cancel');
-      return {writes, picks, reads, prompts, downloads, permissionChecks: permissions};
+      await wait(async () => !(await button(discard)), 'dismiss Close before testing a retained file');
+
+      // Retain X, then fail Save As to a different entry with a plain Save waiting. A fresh
+      // picker must ask before the waiting request can write anything, including to X.
+      window.showSaveFilePicker = () => Promise.resolve(handle(1));
+      const retainX = run('file.saveAs', {path: '/' + names[1]});
+      await closed(writes + 1);
+      writing.finish();
+      await retainX;
+      const x = files[1].slice();
+      await edit('Must not overwrite retained X');
+      window.showSaveFilePicker = () => Promise.resolve(handle(0));
+      const failedY = refused(run('file.saveAs', {path: '/' + names[0]}));
+      await closed(writes + 1);
+      assert(writing.i === 0, 'Save As must be writing Y, not X');
+      const attempted = writes;
+      const waitingSave = refused(run('file.save'));
+      await summary();
+      let freshPicker = 0;
+      window.showSaveFilePicker = () => {
+        freshPicker++;
+        return Promise.reject(new DOMException('cancelled new picker', 'AbortError'));
+      };
+      writing.finish(true);
+      assert((await failedY).includes('may now be empty'), 'selected Y must report the failed write');
+      await wait(() => freshPicker || writes > attempted, 'queued Save did not ask for a destination');
+      assert(freshPicker === 1 && writes === attempted, 'queued Save tried to write the old retained entry instead of asking');
+      assert((await waitingSave).includes('Save cancelled'), 'cancel the queued selection');
+      assert(x.length === files[1].length && x.every((byte, i) => byte === files[1][i]), 'failed Save As or waiting Save changed X');
+      return {writes, picks, reads, prompts, downloads, permissionChecks: permissions, failedSaveAsRepicked: true};
     } finally {
       window.showSaveFilePicker = original.save;
       window.showOpenFilePicker = original.open;

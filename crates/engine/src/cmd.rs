@@ -30,6 +30,7 @@ pub mod footage_panel;
 pub(crate) mod frame_export;
 mod frontend;
 mod help;
+mod help_pages;
 mod import_project;
 mod journal;
 mod key_labels;

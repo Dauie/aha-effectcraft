@@ -536,12 +536,12 @@ fn save_and_open_roundtrip() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The one address the Help commands open is the source of the project this edition is made from.
+/// Attribution stays, but links that send users to the original project's public channels do not.
 #[test]
-fn help_opens_only_the_original_source() {
+fn help_keeps_source_credit_and_refuses_external_community_commands() {
     let mut s = Session::default();
     assert_eq!(s.execute("help.originalSource", json!({})).unwrap()["url"], crate::links::ORIGINAL_SOURCE);
-    for gone in ["help.docs", "help.discord", "help.website", "help.appPage", "help.github", "help.reportIssue", "help.onlineTutorials"] {
+    for gone in ["help.discord", "help.website", "help.appPage", "help.github", "help.reportIssue", "help.onlineTutorials"] {
         assert!(s.execute(gone, json!({})).is_err(), "{gone}");
     }
 }

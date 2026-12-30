@@ -382,7 +382,7 @@ pub fn invoke(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, params: V
         && let Some(open) = app.hooks.browser_open_project
     {
         app.session.check_gate(id, &params)?;
-        open(app, None);
+        open(app, None, false);
         return Ok(json!({"dialog": "file.open"}));
     }
     // Deleting Project items that compositions use asks first, as in After Effects.

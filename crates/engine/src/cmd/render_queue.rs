@@ -1009,10 +1009,6 @@ fn pre_render(s: &mut Session, p: &Value) -> Result<Value> {
 fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("render.saveCurrentPreview", "missing `path`"))?.to_string();
     let format = OutputFormat::from_path(&path).unwrap_or(OutputFormat::H264);
-    // Audio does not use GPU readback. Browser video and images use Render Queue's async exporter.
-    if cfg!(target_arch = "wasm32") && !matches!(format, OutputFormat::Wav | OutputFormat::Aiff) {
-        return Err(EngineError::Other(crate::menus::BROWSER_UNAVAILABLE.into()));
-    }
     let cid = comp_id(s, p)?;
     let exporter = s.exporter.clone().ok_or_else(|| EngineError::Other("export is not available in this build".into()))?;
     if !exporter.formats().contains(&format) {
@@ -1028,7 +1024,9 @@ fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
         project: &s.project,
         footage: s.footage.as_ref(),
         expr: s.expr.as_deref(),
-        accel: s.accel.as_deref(),
+        // Synchronous browser previews can render on the CPU. The async Render Queue can
+        // still use the worker's WebGPU device; this command must not block on its readbacks.
+        accel: if cfg!(target_arch = "wasm32") { None } else { s.accel.as_deref() },
         item: &item,
         path: &path,
         storage: s.storage_quota.as_deref(),
@@ -1042,8 +1040,8 @@ fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
     };
     #[cfg(target_arch = "wasm32")]
     let r = {
-        let (r, bytes) = exporter.preview_bytes(&job).map_err(EngineError::Other)?;
-        s.services.download_file(&r.path, &bytes).map_err(|e| EngineError::Other(format!("cannot download {}: {e}", r.path)))?;
+        let (r, files) = exporter.preview_files(&job).map_err(EngineError::Other)?;
+        s.services.download_preview(files).map_err(|e| EngineError::Other(format!("cannot download {}: {e}", r.path)))?;
         s.toast(crate::services::DOWNLOAD_UNCONFIRMED);
         r
     };

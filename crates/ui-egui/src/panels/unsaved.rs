@@ -47,7 +47,7 @@ pub const SAVE_IN_PROGRESS: &str = "A project save is already in progress.";
 /// Even a clean project must stay open until its browser write returns.
 #[cfg(target_arch = "wasm32")]
 pub fn check_pending_write(app: &EffectcraftApp, id: &str) -> Result<(), String> {
-    if app.hooks.browser_project_save_pending && (CLOSING.contains(&id) || id == "app.quit") {
+    if (app.hooks.browser_project_save_pending || app.session.browser_script_save.is_some()) && (CLOSING.contains(&id) || id == "app.quit") {
         return Err(SAVE_IN_PROGRESS.into());
     }
     Ok(())
@@ -132,14 +132,14 @@ pub fn dismiss_replaced_question(app: &mut EffectcraftApp) {
     }
 }
 
-/// Apply Don't Save to this one chooser, not to the project or to other Open commands.
+/// Apply the decision to this one chooser, not to the project or to other Open commands.
 #[cfg(target_arch = "wasm32")]
-fn open_with_discard_consent(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
+fn open_with_consent(app: &mut EffectcraftApp, id: &str, params: &Value, saved: bool) -> bool {
     if id != "file.open" || params.get("path").is_some() {
         return false;
     }
     if let Some(open) = app.hooks.browser_open_project {
-        open(app, Some(OpenVersion::of(app)));
+        open(app, Some(OpenVersion::of(app)), saved);
         return true;
     }
     false
@@ -299,7 +299,7 @@ fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
             return;
         }
         #[cfg(target_arch = "wasm32")]
-        if !saved && open_with_discard_consent(app, &id, &params) {
+        if open_with_consent(app, &id, &params, saved) {
             return;
         }
         app.dialog_state.unsaved.answered = true;

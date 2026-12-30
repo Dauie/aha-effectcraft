@@ -112,15 +112,18 @@ pub fn submit(app: &mut EffectcraftApp, command: &str, requested: Option<&str>, 
 }
 
 fn refresh(app: &mut EffectcraftApp) {
-    app.hooks.browser_project_save_pending =
-        app.hooks.browser_storage_save_pending || STATE.with_borrow(|s| s.writing || s.continue_with.is_some() || !s.queue.is_empty());
+    app.hooks.browser_project_save_pending = app.session.browser_script_save.is_some()
+        || app.hooks.browser_storage_save_pending
+        || STATE.with_borrow(|s| s.writing || s.continue_with.is_some() || !s.queue.is_empty());
     if app.hooks.browser_project_save_pending {
         crate::app::hold_for_project_save();
     }
 }
 
 fn drive(app: &mut EffectcraftApp) {
-    let pending = STATE.with_borrow_mut(|s| s.queue.next(s.writing || s.continue_with.is_some() || app.hooks.browser_storage_save_pending));
+    let pending = STATE.with_borrow_mut(|s| {
+        s.queue.next(s.writing || s.continue_with.is_some() || app.hooks.browser_storage_save_pending || app.session.browser_script_save.is_some())
+    });
     let Some(save) = pending else { return };
     let after_prompt = app.hooks.after_browser_project_save.is_some();
     match prepare(app, save) {
@@ -157,7 +160,7 @@ fn prepare(app: &EffectcraftApp, save: Save) -> Result<(Snapshot, Option<Prepare
                 "file.save" => {
                     save.requested.as_deref().or(session.path.as_deref()).map(str::to_owned).unwrap_or_else(|| format!("{}.ecproj", session.project_name()))
                 }
-                _ => save.requested.clone().unwrap_or_else(|| format!("{}.ecproj", session.project_name())),
+                _ => save.requested.clone().or_else(|| retained.map(|(_, name)| name.clone())).unwrap_or_else(|| format!("{}.ecproj", session.project_name())),
             };
             crate::files::path_for(&suggestion).trim_start_matches('/').to_owned()
         };
@@ -300,6 +303,7 @@ fn forget_file(app: &mut EffectcraftApp) {
 pub(crate) fn poll(app: &mut EffectcraftApp, ctx: &egui::Context) {
     effectcraft_ui_egui::panels::unsaved::dismiss_replaced_question(app);
     cancel_replaced_continue(app);
+    drive_script_save(app);
     refresh(app);
     drive(app);
     if !app.hooks.browser_project_save_pending {
@@ -320,6 +324,83 @@ pub(crate) fn poll(app: &mut EffectcraftApp, ctx: &egui::Context) {
     }
 }
 
+/// The legacy script engine cannot await a browser transaction. Keep its Save and any
+/// following replacement together until the exact browser-storage copy is confirmed.
+fn drive_script_save(app: &mut EffectcraftApp) {
+    if app.hooks.browser_storage_save_pending || STATE.with_borrow(|s| s.writing || s.continue_with.is_some()) {
+        return;
+    }
+    let Some(save) = &mut app.session.browser_script_save else { return };
+    let Some(bytes) = save.bytes.take() else { return };
+    if save.epoch != app.session.script_ui.project_epoch {
+        script_save_failed(app, "The project changed before the script save.".into());
+        return;
+    }
+    let name = crate::files::path_for(&save.name);
+    let download_name = name.trim_start_matches('/').to_owned();
+    if !crate::persist::durable() {
+        // Keep the download in a memory-only tab, but never treat it as a receipt or
+        // carry out the script's pending New or Close.
+        match crate::files::download(&download_name, &bytes) {
+            Ok(()) => {
+                app.session.browser_script_save = None;
+                app.session.mark_unsaved();
+                app.ui.status = UNCONFIRMED.into();
+                app.session.toast(UNCONFIRMED);
+            }
+            Err(error) => script_save_failed(app, crate::persist::js_err(error)),
+        }
+        return;
+    }
+    let owned = app
+        .hooks
+        .browser_project_save_mirror
+        .as_ref()
+        .filter(|(path, _)| app.session.path.as_ref() == Some(path) && path == &name)
+        .map(|(path, version)| (path.as_str(), *version));
+    let bytes: Arc<[u8]> = bytes.into();
+    let (path, version) = crate::files::STORE.put_project_copy(&name, owned, bytes.clone());
+    let receipt = crate::persist::flushed();
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = wasm_bindgen_futures::JsFuture::from(receipt).await.map_err(crate::persist::js_err);
+        crate::post(move |app| {
+            let Some(save) = app.session.browser_script_save.take() else { return };
+            if let Err(error) = result {
+                script_save_failed(app, error);
+                return;
+            }
+            if save.epoch != app.session.script_ui.project_epoch || !crate::files::get(&path).is_some_and(|data| Arc::ptr_eq(&data, &bytes)) {
+                script_save_failed(app, "The project or its browser file changed during the script save.".into());
+                return;
+            }
+            if let Err(error) = crate::files::download(&download_name, &bytes) {
+                script_save_failed(app, format!("The browser storage copy was written, but the download could not start: {}", crate::persist::js_err(error)));
+                return;
+            }
+            app.hooks.browser_project_save_name = None;
+            app.hooks.browser_project_save_mirror = Some((path.clone(), version));
+            app.session.browser_file_written(path, save.revision, save.project);
+            crate::storage::request_after_edit();
+            if app.session.revision != save.revision || app.session.is_dirty() {
+                app.session.toast(EARLIER);
+            } else if let Some(command) = save.after {
+                if let Err(error) = app.session.execute_for_script(command, json!({})) {
+                    app.ui.status = error.to_string();
+                }
+            } else {
+                app.session.toast("Saved to Browser Storage. The download has started.");
+            }
+        });
+    });
+}
+
+fn script_save_failed(app: &mut EffectcraftApp, error: String) {
+    app.session.browser_script_save = None;
+    let message = format!("Script save failed. The project is still open: {error}");
+    app.ui.status = message.clone();
+    app.session.events.push(effectcraft_engine::Event::Toast { message, error: true });
+}
+
 fn cancel_replaced_continue(app: &mut EffectcraftApp) {
     let replaced =
         STATE.with_borrow_mut(|s| if s.continue_with.as_ref().is_some_and(|(_, source)| *source != app.dialog) { s.continue_with.take() } else { None });
@@ -333,20 +414,7 @@ pub(crate) fn show_continue(app: &mut EffectcraftApp, ctx: &egui::Context) {
     if !STATE.with_borrow(|s| s.continue_with.is_some()) {
         return;
     }
-    let response = egui::Modal::new(egui::Id::unique("parallax-continue-writing")).show(ctx, |ui| {
-        ui.heading("Continue saving");
-        ui.label("The browser needs a click to continue this save.");
-        ui.horizontal(|ui| {
-            let proceed = ui.button("Continue");
-            app.auto.add("dialog.browserSave.continue", proceed.rect, "Continue");
-            let cancel = ui.button("Cancel");
-            app.auto.add("dialog.browserSave.cancel", cancel.rect, "Cancel");
-            (proceed.clicked(), cancel.clicked())
-        })
-        .inner
-    });
-    let (proceed, cancelled) = response.inner;
-    if (proceed || cancelled || response.should_close())
+    if let Some(proceed) = continue_dialog(app, ctx, false)
         && let Some((mut snapshot, _)) = STATE.with_borrow_mut(|s| s.continue_with.take())
     {
         if proceed && snapshot.save.epoch == app.session.script_ui.project_epoch {
@@ -357,4 +425,27 @@ pub(crate) fn show_continue(app: &mut EffectcraftApp, ctx: &egui::Context) {
             cancel(app, snapshot, true);
         }
     }
+}
+
+/// Save and Open both need a new click after a deferred browser operation.
+pub(crate) fn continue_dialog(app: &mut EffectcraftApp, ctx: &egui::Context, opening: bool) -> Option<bool> {
+    let (title, message, yes, no) = if opening {
+        ("Continue opening", "The browser needs a click to open the file picker.", "dialog.browserOpen.continue", "dialog.browserOpen.cancel")
+    } else {
+        ("Continue saving", "The browser needs a click to continue this save.", "dialog.browserSave.continue", "dialog.browserSave.cancel")
+    };
+    let response = egui::Modal::new(egui::Id::unique(title)).show(ctx, |ui| {
+        ui.heading(title);
+        ui.label(message);
+        ui.horizontal(|ui| {
+            let proceed = ui.button("Continue");
+            app.auto.add(yes, proceed.rect, "Continue");
+            let cancel = ui.button("Cancel");
+            app.auto.add(no, cancel.rect, "Cancel");
+            (proceed.clicked(), cancel.clicked())
+        })
+        .inner
+    });
+    let (proceed, cancel) = response.inner;
+    (proceed || cancel || response.should_close()).then_some(proceed)
 }

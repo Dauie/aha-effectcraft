@@ -94,7 +94,7 @@ fn failed_picker_drops_the_known_or_possible_owner_but_keeps_a_different_file() 
     files.wait_for_possible_picker_targets(&4, &compare, &mut prior);
     assert_eq!(prior, ["earlier write"]);
     files.finish(&earlier, doc(2), Finish::File { handle: 2, reusable_name: Some("Same.tcraft".into()), baseline });
-    assert_eq!(files.invalidate_picker(&4, &compare), [1, 2]);
+    assert_eq!(files.invalidate_picker(Intent::Copy, &4, &compare), [1, 2]);
     for key in [1, 2] {
         assert!(files.files.iter().find(|file| file.key == key).unwrap().baseline.is_none());
         assert_eq!(files.reusable(u64::from(key), "Same.tcraft"), None);
@@ -189,6 +189,36 @@ fn accepted_save_as_download_orders_later_saves_and_revokes_reuse_even_with_same
     assert_eq!(files.reusable(1, "X"), None, "the next fresh Save asks");
     let export = file(&mut files, Intent::Copy, 1, vec![], "overwrite old baseline");
     assert_eq!(stored(&mut files, Intent::Copy, &export, "X"), Some(1), "the previous confirmed file is still tracked");
+}
+
+#[test]
+fn a_failed_save_as_never_sends_the_next_save_back_to_the_old_file() {
+    let mut files = Files::new();
+    let original = file(&mut files, doc(1), 1, vec![], "original");
+    stored(&mut files, doc(1), &original, "X");
+    let other = file(&mut files, doc(2), 2, vec![(1, Some(false))], "other document");
+    stored(&mut files, doc(2), &other, "X");
+    let elsewhere = vec![(1, Some(false)), (2, Some(false))];
+    let as_intent = save_as(1, DownloadBaseline::KeepLastFile);
+    let failed = file(&mut files, as_intent, 3, elsewhere.clone(), "failed Save As");
+    files.finish(&failed, as_intent, Finish::Failed);
+    assert!(files.invalidate_picker(as_intent, &3, &elsewhere).is_empty());
+    assert_eq!(files.reusable(1, "X"), None, "the waiting Save asks for a file, it does not overwrite X");
+    assert_eq!(files.reusable(2, "X"), Some(2), "another document keeps its file");
+    let export = file(&mut files, Intent::Copy, 1, vec![(2, Some(false))], "overwrite X");
+    assert_eq!(stored(&mut files, Intent::Copy, &export, "X"), Some(1), "X is still tracked as the last confirmed file");
+}
+
+#[test]
+fn a_failed_copy_leaves_the_file_of_its_document_alone() {
+    let mut files = Files::new();
+    let original = file(&mut files, doc(1), 1, vec![], "original");
+    stored(&mut files, doc(1), &original, "X");
+    let elsewhere = vec![(1, Some(false))];
+    let copy = file(&mut files, Intent::Copy, 2, elsewhere.clone(), "failed copy");
+    files.finish(&copy, Intent::Copy, Finish::Failed);
+    assert!(files.invalidate_picker(Intent::Copy, &2, &elsewhere).is_empty());
+    assert_eq!(files.reusable(1, "X"), Some(1));
 }
 
 #[test]

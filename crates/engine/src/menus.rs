@@ -1334,6 +1334,9 @@ Window
   VR Comp Editor | window.panel {"panel":"vrCompEditor"}
   @dynamic:scriptPanels
 Help
+  Scripting Help... | help.docs {"page":"scripting"}
+  Expression Reference... | help.docs {"page":"expressions"}
+  Effect Reference... | help.docs {"page":"effects"}
   Animation Presets... | anim.browsePresets
   Keyboard Shortcuts... | app.keyboardShortcuts
   ---

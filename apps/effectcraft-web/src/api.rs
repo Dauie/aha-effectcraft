@@ -167,7 +167,7 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
     js_sys::Promise::new(&mut |resolve, reject| {
         let path = path.clone();
         crate::post(move |app| {
-            if app.hooks.browser_project_save_pending {
+            if app.hooks.browser_project_save_pending || app.session.browser_script_save.is_some() {
                 let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(effectcraft_ui_egui::panels::unsaved::SAVE_IN_PROGRESS));
                 return;
             }

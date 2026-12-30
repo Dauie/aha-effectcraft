@@ -48,6 +48,11 @@ pub trait Services: Send + Sync {
     fn download_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser download is available"))
     }
+    /// Hand a preview's files to a browser as one download, without touching its file table.
+    #[cfg(target_arch = "wasm32")]
+    fn download_preview(&self, _files: Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser preview download is available"))
+    }
     /// Find the actual memory-table file for a browser post-render action.
     #[cfg(target_arch = "wasm32")]
     fn post_render_source(&self, path: &str, _sequence: bool) -> Result<String, String> {

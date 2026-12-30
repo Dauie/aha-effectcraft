@@ -85,6 +85,19 @@ export async function checkProjectIntake(js) {
       assert(picked === 2 && intact() && !(await summary()).dirty, 'confirmed intake keeps the stored original');
       const got = effectcraft.readFile(copied);
       assert(got?.length === incoming.length && got.every((byte, index) => byte === incoming[index]), 'the opened copy is the selected project');
+      const savePicker = window.showSaveFilePicker;
+      try {
+        let suggested;
+        window.showSaveFilePicker = options => {
+          suggested = options.suggestedName;
+          return Promise.reject(new DOMException('Cancel name witness', 'AbortError'));
+        };
+        await command('file.save').then(() => { throw new Error('the name witness cancelled Save'); }, () => {});
+        assert(suggested === original.slice(1), 'a collision suffix leaked into the save suggestion: ' + suggested);
+        assert(intact() && (await summary()).path === copied, 'naming must not replace the stored original or change the open copy');
+      } finally {
+        window.showSaveFilePicker = savePicker;
+      }
       const rejected = await effectcraft.addFile(new File(['invalid project bytes'], original.slice(1))).then(() => false, () => true);
       assert(rejected && intact() && (await summary()).path === copied, 'invalid bytes cannot overwrite or replace the current project');
       assert(!effectcraft.readFile('/intake-baseline (3).ecproj'), 'invalid bytes leave no staged file');

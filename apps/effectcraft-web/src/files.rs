@@ -133,6 +133,10 @@ impl Services for WebServices {
     fn download_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         download(file_name(path), data).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))
     }
+    fn download_preview(&self, files: Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
+        let files = files.into_iter().map(|(path, bytes)| (file_name(&path).to_owned(), Arc::from(bytes))).collect::<Vec<_>>();
+        download_outputs(&files).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))
+    }
     fn post_render_source(&self, path: &str, sequence: bool) -> Result<String, String> {
         STORE.post_render_source(path, sequence)
     }
@@ -200,19 +204,22 @@ pub fn outputs_waiting() -> bool {
 /// Download the render outputs written since the last call, once no render is running.
 pub fn flush_downloads(rendering: bool) {
     let out = OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(rendering);
-    let r = match out.len() {
-        0 => return,
-        1 => download(&out[0].0, &out[0].1),
-        n => {
-            let first = &out[0].0;
-            let stem = first.rsplit_once('.').map_or(first.as_str(), |(s, _)| s).trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
-            let stem = if stem.is_empty() { "render" } else { stem };
-            log::info!("render: {n} files → {stem}.zip");
-            download(&format!("{stem}.zip"), &zip_store(&out))
-        }
-    };
+    let r = download_outputs(&out);
     if let Err(e) = r {
         log::warn!("download failed: {e:?}");
+    }
+}
+
+fn download_outputs(out: &[(String, Arc<[u8]>)]) -> Result<(), JsValue> {
+    match out {
+        [] => Ok(()),
+        [(name, bytes)] => download(name, bytes),
+        [(first, _), ..] => {
+            let stem = first.rsplit_once('.').map_or(first.as_str(), |(s, _)| s).trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+            let stem = if stem.is_empty() { "render" } else { stem };
+            log::info!("render: {} files → {stem}.zip", out.len());
+            download(&format!("{stem}.zip"), &zip_store(out))
+        }
     }
 }
 

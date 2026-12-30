@@ -116,7 +116,13 @@ impl crate::browser_drop::Intake for DropIntake<'_> {
 }
 
 pub(crate) fn open_project_bytes(app: &mut EffectcraftApp, name: &str, bytes: &Arc<[u8]>, media: Vec<files::PickedBytes>) -> Result<String, String> {
-    crate::browser_drop::open(&mut DropIntake(app), "", name, bytes, media).map_err(|error| error.to_string())
+    let path = crate::browser_drop::open(&mut DropIntake(app), "", name, bytes, media).map_err(|error| error.to_string())?;
+    // File-table collision suffixes are internal. Suggest what the person actually opened.
+    let original = files::path_for(name).trim_start_matches('/').to_owned();
+    let epoch = app.session.script_ui.project_epoch;
+    app.hooks.browser_project_save_name = Some((epoch, original));
+    app.hooks.browser_project_save_mirror = files::STORE.file_version(&path).map(|receipt| (path.clone(), receipt));
+    Ok(path)
 }
 
 /// A project from a picker, drop or page request stays outside durable storage until the
@@ -170,6 +176,7 @@ impl WebApp {
         hold_leave(
             self.app.session.is_dirty()
                 || self.app.hooks.browser_project_save_pending
+                || self.app.session.browser_script_save.is_some()
                 || self.app.session.is_rendering()
                 || files::outputs_waiting()
                 || persist::writing(),
@@ -243,6 +250,7 @@ impl eframe::App for WebApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
         crate::project_save::show_continue(&mut self.app, ui.ctx());
+        crate::project_open::show_continue(&mut self.app, ui.ctx());
         self.publish_leave_guard();
         crate::aha_handoff::after_editor(ui);
     }

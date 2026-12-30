@@ -1,6 +1,8 @@
 //! The menu picker owns its one-shot consent and only reads an accepted handle after that decision.
+use std::cell::Cell;
+
 use effectcraft_ui_egui::{
-    EffectcraftApp,
+    Dialog, EffectcraftApp,
     panels::unsaved::{OpenVersion, open_after_consent},
 };
 
@@ -10,7 +12,40 @@ use crate::{app, files, project_save};
 const CHANGED: &str = "The project changed while opening the file. Open it again when you're ready.";
 const REPICK: &str = "Open the file again to read the version just saved.";
 
-pub(crate) fn begin(app: &mut EffectcraftApp, consent: Option<OpenVersion>) {
+thread_local! {
+    static CONTINUE_OPEN: Cell<Option<(OpenVersion, Option<Dialog>)>> = const { Cell::new(None) };
+}
+
+pub(crate) fn begin(app: &mut EffectcraftApp, consent: Option<OpenVersion>, after_save: bool) {
+    if after_save {
+        // A storage/picker write can outlast the original Save click. Never try this Open's
+        // picker from the receipt; wait for a fresh click tied to this one decision.
+        CONTINUE_OPEN.with(|held| held.set(Some((OpenVersion::of(app), app.dialog))));
+        crate::repaint();
+    } else {
+        CONTINUE_OPEN.with(|held| held.set(None));
+        pick(app, consent);
+    }
+}
+
+pub(crate) fn show_continue(app: &mut EffectcraftApp, ctx: &egui::Context) {
+    let Some((version, dialog)) = CONTINUE_OPEN.with(Cell::get) else { return };
+    if dialog != app.dialog || !still_current(app, version) {
+        CONTINUE_OPEN.with(|held| held.set(None));
+        app.ui.status = CHANGED.into();
+        return;
+    }
+    if let Some(proceed) = project_save::continue_dialog(app, ctx, true) {
+        CONTINUE_OPEN.with(|held| held.set(None));
+        if proceed {
+            pick(app, Some(version));
+        } else {
+            app.ui.status = "Open cancelled.".into();
+        }
+    }
+}
+
+fn pick(app: &mut EffectcraftApp, consent: Option<OpenVersion>) {
     let from = OpenVersion::of(app);
     match browser_write_queue::pick_open("Aha Parallax projects", project_save::OPEN_EXTS) {
         Ok(Some(pending)) => wasm_bindgen_futures::spawn_local(async move {
@@ -98,11 +133,9 @@ fn read_handle(app: &mut EffectcraftApp, file: OpenFile) {
                 let name = read.file.name().to_owned();
                 rules.check(&name, read.bytes.len() as u64).map_err(|e| e.to_string())?;
                 let bytes = std::mem::take(&mut read.bytes).into();
-                let path = app::open_project_bytes(app, &name, &bytes, vec![])?;
+                app::open_project_bytes(app, &name, &bytes, vec![])?;
                 let epoch = OpenVersion::of(app).epoch;
                 browser_write_queue::remember_open(version.epoch, epoch, read);
-                app.hooks.browser_project_save_name = Some((epoch, name));
-                app.hooks.browser_project_save_mirror = files::STORE.file_version(&path).map(|receipt| (path, receipt));
                 Ok(())
             });
             if let Err(error) = result {
