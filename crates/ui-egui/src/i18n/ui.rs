@@ -10526,6 +10526,9 @@ mod tests {
         ("engine settings choices", include_str!("../../../engine/src/settings/prefs/choices.rs")),
         ("engine viewer channels", include_str!("../../../engine/src/viewer.rs")),
         ("engine viewer commands", include_str!("../../../engine/src/cmd/viewer_cmds.rs")),
+        // The render queue and host supply movie failure notices as data for the interface.
+        ("engine render queue notices", include_str!("../../../engine/src/render_queue.rs")),
+        ("host movie failure reasons", include_str!("../../../host/src/lib.rs")),
         // The text animator menu's labels come from the engine as data, like the settings pages.
         ("engine text animator kinds", include_str!("../../../project/src/build.rs")),
     ];
