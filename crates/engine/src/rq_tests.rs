@@ -89,7 +89,7 @@ fn add_configure_render() {
     assert_eq!(q[2].status.label(), "Unqueued");
     let events = s.drain_events();
     let toast = events.iter().find_map(|e| if let Event::Toast { message, error: true } = e { Some(message.as_str()) } else { None });
-    assert_eq!(toast, Some("Render finished with 1 failed item(s): boom"), "the toast says why (#568)");
+    assert_eq!(toast, Some("Rendered 1 item(s); 1 failed: boom"), "the toast says why (#568)");
     // Reorder, duplicate, remove, undo.
     s.execute("renderQueue.move", json!({"item": b["item"], "to": 1})).unwrap();
     assert_eq!(s.project.render_queue[0].id, b["item"].as_u64().unwrap());
@@ -147,7 +147,48 @@ fn failure_toast_names_the_first_reason() {
     s.execute("renderQueue.render", json!({})).unwrap();
     let events = s.drain_events();
     let toast = events.iter().find_map(|e| if let Event::Toast { message, error: true } = e { Some(message.as_str()) } else { None });
-    assert_eq!(toast, Some("Render finished with 2 failed item(s), first: cannot write first.gif"));
+    assert_eq!(toast, Some("Rendered 0 item(s); 2 failed: cannot write first.gif"));
+}
+
+#[test]
+fn failure_from_an_earlier_poll_is_reported_when_the_long_movie_finishes() {
+    use crate::render_queue::{ItemUpdate, JobShared, JobState, RenderJob, lock};
+
+    let mut s = demo();
+    let first = s.execute("renderQueue.add", json!({"format": "h264", "output": "/tmp/invalid.mp4"})).unwrap()["id"].as_u64().unwrap();
+    let second = s.execute("renderQueue.add", json!({"format": "h264", "output": "/tmp/long.mp4"})).unwrap()["id"].as_u64().unwrap();
+    let shared = Arc::new(JobShared::default());
+    s.render_job = Some(RenderJob::detached(shared.clone()));
+    *lock(&shared.state) = JobState { current: Some(second), done: 300, total: 900, items_total: 2, ..Default::default() };
+    lock(&shared.updates).extend([
+        ItemUpdate::Finished { id: first, status: RenderStatus::Failed("unsupported frame size".into()), seconds: 0.0, output: None, timing: None },
+        ItemUpdate::Started { id: second, unix: 0 },
+    ]);
+    assert!(s.poll_render());
+    assert!(s.is_rendering());
+    assert!(matches!(s.project.render_queue[0].status, RenderStatus::Failed(_)));
+    assert_eq!(s.project.render_queue[1].status, RenderStatus::Rendering);
+    s.drain_events();
+
+    lock(&shared.updates).push(ItemUpdate::Finished {
+        id: second,
+        status: RenderStatus::Done,
+        seconds: 4.0,
+        output: Some("/tmp/long.mp4".into()),
+        timing: None,
+    });
+    lock(&shared.state).finished = true;
+    assert!(s.poll_render());
+    assert_eq!(s.project.render_queue[1].status, RenderStatus::Done);
+    let events = s.drain_events();
+    let toasts: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Toast { message, error } => Some((message.as_str(), *error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(toasts, [("Rendered 1 item(s); 1 failed: unsupported frame size", true)]);
 }
 
 #[test]

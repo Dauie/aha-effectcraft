@@ -290,19 +290,43 @@ impl JobShared {
     }
 }
 
+/// The outcome across all polls of a single Render command, including start refusals.
+#[derive(Default)]
+struct RunOutcome {
+    rendered: usize,
+    failed: usize,
+    first_failure: Option<String>,
+    stopped: bool,
+}
+
+impl RunOutcome {
+    fn record(&mut self, status: &RenderStatus) {
+        match status {
+            RenderStatus::Done => self.rendered += 1,
+            RenderStatus::Failed(reason) => {
+                self.failed += 1;
+                self.first_failure.get_or_insert_with(|| reason.clone());
+            }
+            RenderStatus::UserStopped => self.stopped = true,
+            _ => {}
+        }
+    }
+}
+
 /// A running (or finished, not yet polled) render job.
 pub struct RenderJob {
     pub shared: Arc<JobShared>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// Rendering in a worker ([`crate::offload`]).
     pub remote: Option<crate::offload::RemoteRender>,
+    outcome: RunOutcome,
 }
 
 impl RenderJob {
     /// A job record with no local thread or worker, sharing `shared`: lets a host (or a test
     /// built without an exporter) hold an active job without rendering.
     pub fn detached(shared: Arc<JobShared>) -> Self {
-        Self { shared, thread: None, remote: None }
+        Self { shared, thread: None, remote: None, outcome: RunOutcome::default() }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -733,10 +757,16 @@ impl Session {
         }
         items.retain(|modules| modules.first().is_none_or(|(it, _)| !refused.iter().any(|r| r.item == it.id)));
         problems.extend(refused.iter().map(|r| (r.item, RenderStatus::Failed(r.reason.clone()))));
+        let mut outcome = RunOutcome::default();
         if !problems.is_empty() {
             let p = Arc::make_mut(&mut self.project);
             for (id, st) in problems {
+                outcome.record(&st);
                 if let Some(i) = p.render_queue.iter_mut().find(|i| i.id == id) {
+                    if cfg!(target_arch = "wasm32") && i.output.format.is_movie() && matches!(st, RenderStatus::Failed(_)) {
+                        // This attempt produced nothing; keep the previous file, not its receipt.
+                        i.last_output = None;
+                    }
                     i.status = st;
                 }
             }
@@ -771,7 +801,7 @@ impl Session {
             off.start(req, inbox.clone())?;
             let shared = Arc::new(JobShared::default());
             lock(&shared.state).items_total = ids.len();
-            self.render_job = Some(RenderJob { shared, thread: None, remote: Some(crate::offload::RemoteRender { id, inbox, ids: ids.clone() }) });
+            self.render_job = Some(RenderJob { shared, thread: None, remote: Some(crate::offload::RemoteRender { id, inbox, ids: ids.clone() }), outcome });
             self.poll_render();
             return Ok(ids);
         }
@@ -790,7 +820,7 @@ impl Session {
         let shared = Arc::new(JobShared::default());
         if wait {
             effectcraft_render::passes::block_on(run_work(work, &shared, &mut |_| {}));
-            self.render_job = Some(RenderJob { shared, thread: None, remote: None });
+            self.render_job = Some(RenderJob { shared, thread: None, remote: None, outcome });
         } else {
             let sh = shared.clone();
             let thread = std::thread::Builder::new()
@@ -818,7 +848,7 @@ impl Session {
                     }
                 })
                 .map_err(|e| e.to_string())?;
-            self.render_job = Some(RenderJob { shared, thread: Some(thread), remote: None });
+            self.render_job = Some(RenderJob { shared, thread: Some(thread), remote: None, outcome });
         }
         self.poll_render();
         Ok(ids)
@@ -864,7 +894,7 @@ impl Session {
     /// anything changed. Frontends call this every frame while rendering.
     pub fn poll_render(&mut self) -> bool {
         self.drain_remote_render();
-        let Some(job) = &self.render_job else { return false };
+        let Some(job) = &mut self.render_job else { return false };
         // Observe completion before draining updates so a worker finishing between the two
         // reads cannot leave its final item statuses behind when this job is removed.
         let finished = job.is_finished();
@@ -885,6 +915,7 @@ impl Session {
                         }
                     }
                     ItemUpdate::Finished { id, status, seconds, output, timing } => {
+                        job.outcome.record(status);
                         self.last_render_item = u.outcome();
                         if let Some(i) = p.render_queue.iter_mut().find(|i| i.id == *id) {
                             i.status = status.clone();
@@ -915,21 +946,16 @@ impl Session {
                 let _ = t.join();
             }
             let st = job.shared.snapshot();
-            let failures: Vec<&str> = updates
-                .iter()
-                .filter_map(|u| if let ItemUpdate::Finished { status: RenderStatus::Failed(e), .. } = u { Some(e.as_str()) } else { None })
-                .collect();
-            let failed = failures.len();
-            let stopped = updates.iter().any(|u| matches!(u, ItemUpdate::Finished { status: RenderStatus::UserStopped, .. }));
+            let RunOutcome { rendered, failed, first_failure, stopped } = job.outcome;
             // The reason is otherwise only in the Status column's tooltip (#568).
-            let msg = if let [only] = failures.as_slice() {
-                if cfg!(target_arch = "wasm32") && only.starts_with(BROWSER_VIDEO_SAVE_FAILED) {
-                    (*only).to_string()
+            let msg = if let Some(first) = first_failure {
+                let stop_note = if stopped { "; render stopped" } else { "" };
+                let counts = format!("Rendered {rendered} item(s); {failed} failed{stop_note}");
+                if cfg!(target_arch = "wasm32") && failed == 1 && first.starts_with(BROWSER_VIDEO_SAVE_FAILED) {
+                    format!("{first} {counts}.")
                 } else {
-                    format!("Render finished with 1 failed item(s): {only}")
+                    format!("{counts}: {first}")
                 }
-            } else if let Some(first) = failures.first() {
-                format!("Render finished with {failed} failed item(s), first: {first}")
             } else if stopped {
                 "Render stopped".to_string()
             } else {

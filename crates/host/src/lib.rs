@@ -54,8 +54,18 @@ impl Exporter for FileExporter {
                 captured.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((path.to_owned(), bytes));
             })),
         };
-        let report = encoder.export(job, &mut |_, _| true)?;
+        let result = effectcraft_engine::render::passes::block_on(encoder.export_file(job, &mut |_, _| true));
         let files = std::mem::take(&mut *finished.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let report = result.map_err(|error| {
+            if job.item.output.format.is_movie() && !matches!(error, effectcraft_export::ExportError::Cancelled) {
+                log::warn!("Save Current Preview: {error}");
+                let log_path = effectcraft_project::render_queue::log_path(job.path);
+                if let Some((_, bytes)) = files.iter().find(|(path, _)| path == &log_path) {
+                    log::warn!("{}", String::from_utf8_lossy(bytes));
+                }
+            }
+            export_error(job, error)
+        })?;
         if files.is_empty() {
             return Err("The preview encoder returned no files".into());
         }
@@ -67,56 +77,65 @@ impl Exporter for FileExporter {
         job: &'a ExportJob<'a>,
         progress: &'a mut dyn FnMut(u64, u64) -> bool,
     ) -> effectcraft_engine::render_queue::LocalFuture<'a, Result<ExportResult, String>> {
-        Box::pin(async move {
-            let j = effectcraft_export::Job {
-                project: job.project,
-                footage: job.footage,
-                expr: job.expr,
-                accel: job.accel,
-                comp: job.item.comp,
-                settings: &job.item.settings,
-                output: &job.item.output,
-                path: job.path,
-                sink: self.sink.as_deref(),
-                options: effectcraft_export::JobOptions {
-                    log: job.item.log,
-                    label: job.label.clone(),
-                    storage: job.storage,
-                    overflow: job.project.render_prefs.overflow_folders.clone(),
-                    caches: job.caches.map(|c| effectcraft_export::JobCaches { gpu: &c.gpu, cpu: &c.cpu }),
-                    renderer: job.renderer,
-                    gpu_frames: job.gpu_frames,
-                    free_memory: Some(&free_memory),
-                    cache_budget: job.cache_budget,
-                },
-                nested_switches: job.nested_switches,
-            };
-            match effectcraft_export::export_async(&j, &mut |p| progress(p.done, p.total)).await {
-                Ok(r) => Ok(ExportResult {
-                    path: r.path,
-                    frames: r.frames,
-                    width: r.width,
-                    height: r.height,
-                    bytes: r.bytes,
-                    seconds: r.seconds,
-                    audio: r.audio,
-                    log: r.log,
-                    overflow: r.overflow,
-                    timing: Some(r.timing),
-                }),
-                Err(effectcraft_export::ExportError::Cancelled) => Err(effectcraft_engine::render_queue::CANCELLED.into()),
-                #[cfg(target_arch = "wasm32")]
-                Err(e) if job.item.output.format.is_movie() => Err(video_save_error(&e)),
-                Err(e) => Err(e.to_string()),
-            }
+        Box::pin(async move { self.export_file(job, progress).await.map_err(|error| export_error(job, error)) })
+    }
+}
+
+impl FileExporter {
+    async fn export_file(&self, job: &ExportJob<'_>, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<ExportResult, effectcraft_export::ExportError> {
+        let j = effectcraft_export::Job {
+            project: job.project,
+            footage: job.footage,
+            expr: job.expr,
+            accel: job.accel,
+            comp: job.item.comp,
+            settings: &job.item.settings,
+            output: &job.item.output,
+            path: job.path,
+            sink: self.sink.as_deref(),
+            options: effectcraft_export::JobOptions {
+                log: job.item.log,
+                label: job.label.clone(),
+                storage: job.storage,
+                overflow: job.project.render_prefs.overflow_folders.clone(),
+                caches: job.caches.map(|c| effectcraft_export::JobCaches { gpu: &c.gpu, cpu: &c.cpu }),
+                renderer: job.renderer,
+                gpu_frames: job.gpu_frames,
+                free_memory: Some(&free_memory),
+                cache_budget: job.cache_budget,
+            },
+            nested_switches: job.nested_switches,
+        };
+        effectcraft_export::export_async(&j, &mut |p| progress(p.done, p.total)).await.map(|r| ExportResult {
+            path: r.path,
+            frames: r.frames,
+            width: r.width,
+            height: r.height,
+            bytes: r.bytes,
+            seconds: r.seconds,
+            audio: r.audio,
+            log: r.log,
+            overflow: r.overflow,
+            timing: Some(r.timing),
         })
     }
+}
+
+fn export_error(_job: &ExportJob<'_>, error: effectcraft_export::ExportError) -> String {
+    use effectcraft_export::ExportError;
+    if matches!(error, ExportError::Cancelled) {
+        return effectcraft_engine::render_queue::CANCELLED.into();
+    }
+    #[cfg(target_arch = "wasm32")]
+    if _job.item.output.format.is_movie() {
+        return video_save_error(&error);
+    }
+    error.to_string()
 }
 
 #[cfg(target_arch = "wasm32")]
 fn video_save_error(error: &effectcraft_export::ExportError) -> String {
     use effectcraft_export::ExportError;
-    // The technical reason remains in the export log. Report what went wrong in the editor.
     let reason = match error {
         ExportError::Encode(detail) if detail.starts_with("invalid dimensions ") => "The frame size is not supported by this video format.",
         ExportError::Io(_) => "The browser could not write the video file.",
