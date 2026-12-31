@@ -16,9 +16,34 @@ pub(crate) use ui::set_current;
 pub use ui::{tr, tr_args};
 
 pub(crate) fn video_save_error(message: &str) -> Option<String> {
+    // The engine's Render Queue summary can place the counts before or after the reason.
+    // Look up the fixed sentences and the count template separately from their arguments.
+    fn counts(text: &str) -> Option<String> {
+        let (text, stopped) = text.strip_suffix("; render stopped").map_or((text, false), |s| (s, true));
+        let (rendered, failed) = text.split_once(" item(s); ")?;
+        let rendered = rendered.parse::<usize>().ok()?;
+        let failed = failed.strip_suffix(" failed")?.parse::<usize>().ok()?;
+        let mut result = tr_args("Rendered {} item(s); {} failed", &[&rendered, &failed]);
+        if stopped {
+            result.push_str(tr("; render stopped"));
+        }
+        Some(result)
+    }
     let heading = effectcraft_engine::render_queue::BROWSER_VIDEO_SAVE_FAILED;
-    let reason = message.strip_prefix(heading)?.trim_start();
-    Some(format!("{} {}", tr(heading), tr(reason)))
+    let video_reason = |reason: &str| format!("{} {}", tr(heading), tr(reason));
+    if let Some(reason) = message.strip_prefix(heading) {
+        let reason = reason.trim_start();
+        if let Some((reason, summary)) = reason.rsplit_once(" Rendered ")
+            && let Some(summary) = summary.strip_suffix('.').and_then(counts)
+        {
+            return Some(format!("{} {summary}.", video_reason(reason)));
+        }
+        return Some(video_reason(reason));
+    }
+    let (summary, reason) = message.strip_prefix("Rendered ")?.split_once(": ")?;
+    let summary = counts(summary)?;
+    let reason = reason.strip_prefix(heading).map_or_else(|| reason.to_owned(), |r| video_reason(r.trim_start()));
+    Some(format!("{summary}: {reason}"))
 }
 
 /// An optional Arabic menu catalog loaded dynamically on native or registered by a consumer.
@@ -8684,6 +8709,23 @@ mod tests {
     use effectcraft_engine::menus::{MenuNode, TREE, parse};
     use serde_json::json;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn render_failure_translates_reason_and_counts_separately() {
+        set_current("de");
+        let reason = "The video could not be saved. The frame size is not supported by this video format.";
+        let plain = "Das Video konnte nicht gespeichert werden. Dieses Videoformat unterstützt diese Bildgröße nicht.";
+        assert_eq!(video_save_error(reason).as_deref(), Some(plain));
+        assert_eq!(
+            video_save_error(&format!("{reason} Rendered 1 item(s); 1 failed.")).as_deref(),
+            Some(format!("{plain} Gerendert: 1; fehlgeschlagen: 1.").as_str())
+        );
+        assert_eq!(
+            video_save_error(&format!("Rendered 1 item(s); 2 failed; render stopped: {reason}")).as_deref(),
+            Some(format!("Gerendert: 1; fehlgeschlagen: 2; Rendern gestoppt: {plain}").as_str())
+        );
+        set_current("en");
+    }
 
     #[test]
     fn renamed_menu_translations_do_not_reintroduce_vendor_names() {

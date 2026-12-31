@@ -243,7 +243,7 @@ fn progress_reports_a_script_held_workers_result_without_applying_queue_edits() 
     let id = before[0].id;
     let inbox = Arc::new(Inbox::default());
     let mut job = RenderJob::detached(Arc::new(JobShared::default()));
-    job.remote = Some(RemoteRender { id: 1, inbox: inbox.clone(), ids: vec![id] });
+    job.remote = Some(RemoteRender::new(1, inbox.clone(), vec![id]));
     s.render_job = Some(job);
     s.last_render_item = Some(LastRenderItem { id: id + 1, status: RenderStatus::Done, seconds: 1.0 });
     s.script_ui.render_host = Some(1);

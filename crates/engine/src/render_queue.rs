@@ -798,10 +798,13 @@ impl Session {
                 files: crate::offload::footage_files(&self.project),
                 job: crate::offload::WorkerJob::Render { items },
             };
-            off.start(req, inbox.clone())?;
+            if let Err(error) = off.start(req, inbox.clone()) {
+                inbox.push(crate::offload::WorkerReply::Failed { error });
+                inbox.push(crate::offload::WorkerReply::Done);
+            }
             let shared = Arc::new(JobShared::default());
             lock(&shared.state).items_total = ids.len();
-            self.render_job = Some(RenderJob { shared, thread: None, remote: Some(crate::offload::RemoteRender { id, inbox, ids: ids.clone() }), outcome });
+            self.render_job = Some(RenderJob { shared, thread: None, remote: Some(crate::offload::RemoteRender::new(id, inbox, ids.clone())), outcome });
             self.poll_render();
             return Ok(ids);
         }
@@ -865,23 +868,9 @@ impl Session {
                         off.cancel(r.id);
                     }
                     self.drain_remote_render();
-                    let Some(j) = self.render_job.as_ref() else { return true };
-                    let Some(r) = j.remote.as_ref() else { return true };
-                    let finished: Vec<u64> =
-                        lock(&j.shared.updates).iter().filter_map(|u| if let ItemUpdate::Finished { id, .. } = u { Some(*id) } else { None }).collect();
-                    for id in &r.ids {
-                        let done = finished.contains(id)
-                            || self.project.render_queue.iter().any(|i| i.id == *id && matches!(i.status, RenderStatus::Done | RenderStatus::Failed(_)));
-                        if !done {
-                            lock(&j.shared.updates).push(ItemUpdate::Finished {
-                                id: *id,
-                                status: RenderStatus::UserStopped,
-                                seconds: 0.0,
-                                output: None,
-                                timing: None,
-                            });
-                        }
-                    }
+                    let Some(j) = self.render_job.as_mut() else { return true };
+                    let Some(r) = j.remote.as_mut() else { return true };
+                    r.finish_unanswered(&mut lock(&j.shared.updates), RenderStatus::UserStopped);
                     lock(&j.shared.state).finished = true;
                 }
                 true

@@ -61,7 +61,8 @@ impl Exporter for FileExporter {
                 log::warn!("Save Current Preview: {error}");
                 let log_path = effectcraft_project::render_queue::log_path(job.path);
                 if let Some((_, bytes)) = files.iter().find(|(path, _)| path == &log_path) {
-                    log::warn!("{}", String::from_utf8_lossy(bytes));
+                    let log = String::from_utf8_lossy(bytes).replacen(&format!("Output: {}\n", job.path), "", 1);
+                    log::warn!("{log}");
                 }
             }
             export_error(job, error)

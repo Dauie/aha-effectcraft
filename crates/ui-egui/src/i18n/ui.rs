@@ -186,6 +186,8 @@ pub fn tr_args(text: &str, args: &[&dyn Display]) -> String {
 }
 
 const GERMAN_VIDEO: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "Gerendert: {}; fehlgeschlagen: {}"),
+    ("; render stopped", "; Rendern gestoppt"),
     ("The video could not be saved.", "Das Video konnte nicht gespeichert werden."),
     ("The frame size is not supported by this video format.", "Dieses Videoformat unterstützt diese Bildgröße nicht."),
     ("The browser could not write the video file.", "Der Browser konnte die Videodatei nicht schreiben."),
@@ -194,6 +196,8 @@ const GERMAN_VIDEO: &[(&str, &str)] = &[
 ];
 
 const RUSSIAN_VIDEO: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "Отрендерено: {}; не удалось: {}"),
+    ("; render stopped", "; рендеринг остановлен"),
     ("The video could not be saved.", "Не удалось сохранить видео."),
     ("The frame size is not supported by this video format.", "Этот формат видео не поддерживает такой размер кадра."),
     ("The browser could not write the video file.", "Браузер не смог записать видеофайл."),
@@ -203,6 +207,8 @@ const RUSSIAN_VIDEO: &[(&str, &str)] = &[
 
 /// Japanese: the same rows, in the same order, as the Chinese catalogs below.
 const JAPANESE: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "レンダリング完了: {} 件、失敗: {} 件"),
+    ("; render stopped", "、レンダリングを停止"),
     ("The video could not be saved.", "動画を保存できませんでした。"),
     ("The frame size is not supported by this video format.", "この動画形式ではこのフレームサイズに対応していません。"),
     ("The browser could not write the video file.", "ブラウザーで動画ファイルを書き込めませんでした。"),
@@ -1356,6 +1362,8 @@ const JAPANESE: &[(&str, &str)] = &[
 ];
 
 const SIMPLIFIED_CHINESE: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "已渲染 {} 项；失败 {} 项"),
+    ("; render stopped", "；渲染已停止"),
     ("The video could not be saved.", "无法保存视频。"),
     ("The frame size is not supported by this video format.", "此视频格式不支持此帧尺寸。"),
     ("The browser could not write the video file.", "浏览器无法写入视频文件。"),
@@ -2480,6 +2488,8 @@ const SIMPLIFIED_CHINESE: &[(&str, &str)] = &[
 
 /// Swedish (`sv`), written from the English source.
 const SWEDISH: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "Renderade: {}; misslyckade: {}"),
+    ("; render stopped", "; renderingen stoppades"),
     ("The video could not be saved.", "Videon kunde inte sparas."),
     ("The frame size is not supported by this video format.", "Videoformatet stöder inte den här bildstorleken."),
     ("The browser could not write the video file.", "Webbläsaren kunde inte skriva videofilen."),
@@ -3763,6 +3773,8 @@ const SWEDISH: &[(&str, &str)] = &[
 ];
 
 const TRADITIONAL_CHINESE: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "已算圖 {} 個項目；失敗 {} 個"),
+    ("; render stopped", "；算圖已停止"),
     ("The video could not be saved.", "無法儲存影片。"),
     ("The frame size is not supported by this video format.", "此影片格式不支援這個畫格尺寸。"),
     ("The browser could not write the video file.", "瀏覽器無法寫入影片檔案。"),
@@ -4836,6 +4848,8 @@ const TRADITIONAL_CHINESE: &[(&str, &str)] = &[
 /// Ukrainian (uk): original translations of the same interface rows as the Chinese catalogs.
 /// Technical names, key names and substituted project content keep their original spelling.
 const UKRAINIAN: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "Відрендерено: {}; не вдалося: {}"),
+    ("; render stopped", "; рендеринг зупинено"),
     ("The video could not be saved.", "Не вдалося зберегти відео."),
     ("The frame size is not supported by this video format.", "Цей формат відео не підтримує такий розмір кадру."),
     ("The browser could not write the video file.", "Браузеру не вдалося записати відеофайл."),
@@ -5425,6 +5439,8 @@ const UKRAINIAN: &[(&str, &str)] = &[
 
 // Brazilian Portuguese.
 const PORTUGUESE: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "Renderizados: {}; falhas: {}"),
+    ("; render stopped", "; renderização interrompida"),
     ("The video could not be saved.", "Não foi possível salvar o vídeo."),
     ("The frame size is not supported by this video format.", "Esse formato de vídeo não aceita esse tamanho de quadro."),
     ("The browser could not write the video file.", "O navegador não conseguiu gravar o arquivo de vídeo."),
@@ -6200,6 +6216,8 @@ const PORTUGUESE: &[(&str, &str)] = &[
 
 /// Polish (pl): original translations covering every row in the Chinese panel catalogs.
 const POLISH: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "Wyrenderowane: {}; nieudane: {}"),
+    ("; render stopped", "; renderowanie zatrzymane"),
     ("The video could not be saved.", "Nie udało się zapisać filmu."),
     ("The frame size is not supported by this video format.", "Ten format filmu nie obsługuje takiego rozmiaru klatki."),
     ("The browser could not write the video file.", "Przeglądarka nie mogła zapisać pliku wideo."),
@@ -6968,6 +6986,8 @@ const POLISH: &[(&str, &str)] = &[
 
 /// Czech (cs): original translations covering every row in the Chinese panel catalogs.
 const CZECH: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "Vykresleno: {}; selhalo: {}"),
+    ("; render stopped", "; vykreslování zastaveno"),
     ("The video could not be saved.", "Video se nepodařilo uložit."),
     ("The frame size is not supported by this video format.", "Tento formát videa nepodporuje danou velikost snímku."),
     ("The browser could not write the video file.", "Prohlížeč nemohl zapsat soubor s videem."),
@@ -7537,6 +7557,8 @@ const CZECH: &[(&str, &str)] = &[
 /// order. Terms follow the Spanish menu catalog (composición, material de archivo, cola de procesamiento,
 /// ajuste preestablecido, método abreviado). Written from the English source.
 const SPANISH: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "Renderizados: {}; fallidos: {}"),
+    ("; render stopped", "; renderización detenida"),
     ("The video could not be saved.", "No se pudo guardar el vídeo."),
     ("The frame size is not supported by this video format.", "Este formato de vídeo no admite ese tamaño de fotograma."),
     ("The browser could not write the video file.", "El navegador no pudo escribir el archivo de vídeo."),
@@ -8108,6 +8130,8 @@ const SPANISH: &[(&str, &str)] = &[
 
 /// Georgian (ka): every row of the Chinese catalogs, in the same order (the tests keep them in step).
 const GEORGIAN: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "დარენდერდა: {}; ვერ მოხერხდა: {}"),
+    ("; render stopped", "; რენდერი შეჩერდა"),
     ("The video could not be saved.", "ვიდეოს შენახვა ვერ მოხერხდა."),
     ("The frame size is not supported by this video format.", "ვიდეოს ამ ფორმატს კადრის ამ ზომის მხარდაჭერა არ აქვს."),
     ("The browser could not write the video file.", "ბრაუზერმა ვიდეოფაილი ვერ ჩაწერა."),
@@ -9087,6 +9111,8 @@ const GEORGIAN_PANELS: &[(&str, &str)] = &[
 /// clé, métrage, file d'attente de rendu, chronologie, repère, estampe). A no-break space precedes
 /// `:`, `;`, `?` and `!`, and the apostrophe is the typographic one. Written from the English source.
 const FRENCH: &[(&str, &str)] = &[
+    ("Rendered {} item(s); {} failed", "Rendus : {} ; échecs : {}"),
+    ("; render stopped", " ; rendu arrêté"),
     ("The video could not be saved.", "Impossible d’enregistrer la vidéo."),
     ("The frame size is not supported by this video format.", "Ce format vidéo ne prend pas en charge cette taille d’image."),
     ("The browser could not write the video file.", "Le navigateur n’a pas pu écrire le fichier vidéo."),
