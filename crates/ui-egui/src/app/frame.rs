@@ -223,7 +223,8 @@ impl EffectcraftApp {
                 }
                 effectcraft_engine::Event::Toast { message, error } => {
                     if error {
-                        let message = crate::i18n::catalog_unavailable_message(self, &message).unwrap_or(message);
+                        let message =
+                            crate::i18n::video_save_error(&message).or_else(|| crate::i18n::catalog_unavailable_message(self, &message)).unwrap_or(message);
                         self.push_error_toast(crate::ErrorToast::new([message.as_str()], None));
                     } else {
                         self.toast = Some((message, self.now));

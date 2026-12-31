@@ -136,6 +136,7 @@ export async function checkScriptDestinations(js) {
 
       const backup = '/Linden backup.ecproj';
       await run('comp.new', {name:'Linden backup contents',width:20,height:20});
+      await effectcraft.flush(); // Opening the old alias does not settle the script's preceding save.
       await effectcraft.saveToBrowser(backup);
       const copied = await script(file(backup) + '.copy(' + file(asked) + '); app.open(' + file(asked) + '); app.project.file.fsName;');
       assert(copied === asked && bytes(copied).includes('Linden backup contents'), 'copy destination must become the named path’s latest contents');

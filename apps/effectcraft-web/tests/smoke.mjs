@@ -16,6 +16,7 @@
 // the worker's WebGPU device, in passes) and layer buffers in the disk cache. Prints a JSON
 // report; exits non-zero on failure.
 // `--headed` shows the browser. `--script-waiting-limit` runs only the real 512 MiB limit case.
+// `--leave-flush` runs only the idle startup leave-guard regression on a fresh OPFS origin.
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
@@ -30,6 +31,7 @@ import { checkSnapshotRecovery } from "./snapshot-recovery.mjs";
 import { checkLatePickedReceipt, checkScriptPathsAndBacklog } from "./final-receipts.mjs";
 import { checkInPlaceScriptName, checkRefusedScriptDestination, checkScriptDestinations } from "./script-destinations.mjs";
 import { checkScriptWaitingLimit } from "./script-waiting-limit.mjs";
+import { checkLeaveFlush, holdStartupFlush } from "./leave-flush.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -40,6 +42,7 @@ const out = arg("out", join(tmpdir(), "effectcraft-web-smoke"));
 const chrome = arg("chrome", process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
 const port = Number(arg("port", "9334"));
 const headless = !process.argv.includes("--headed");
+const leaveFlush = process.argv.includes("--leave-flush");
 mkdirSync(out, { recursive: true });
 const downloads = join(out, "downloads");
 mkdirSync(downloads, { recursive: true });
@@ -153,8 +156,13 @@ async function start() {
   await send("Runtime.enable");
   await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads }).catch(() => {});
   await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
+  const entry = new URL(url);
+  if (leaveFlush) {
+    entry.search = "?empty";
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${holdStartupFlush.toString()})();` });
+  }
   const t0 = Date.now();
-  await send("Page.navigate", { url });
+  await send("Page.navigate", { url: entry.href });
   report.load = await ready();
   report.load.wallMs = Date.now() - t0;
   report.info = await js("effectcraft.info()");
@@ -693,7 +701,8 @@ async function smoke() {
 
 try {
   await start();
-  if (process.argv.includes("--script-waiting-limit")) report.steps.scriptWaitingLimit = await checkScriptWaitingLimit(js);
+  if (leaveFlush) report.steps.leaveFlush = await checkLeaveFlush(js);
+  else if (process.argv.includes("--script-waiting-limit")) report.steps.scriptWaitingLimit = await checkScriptWaitingLimit(js);
   else await smoke();
 } catch (e) {
   failed = true;

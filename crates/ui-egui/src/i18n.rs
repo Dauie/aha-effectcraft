@@ -15,6 +15,12 @@ pub(crate) use ui::catalog_characters;
 pub(crate) use ui::set_current;
 pub use ui::{tr, tr_args};
 
+pub(crate) fn video_save_error(message: &str) -> Option<String> {
+    let heading = effectcraft_engine::render_queue::BROWSER_VIDEO_SAVE_FAILED;
+    let reason = message.strip_prefix(heading)?.trim_start();
+    Some(format!("{} {}", tr(heading), tr(reason)))
+}
+
 /// An optional Arabic menu catalog loaded dynamically on native or registered by a consumer.
 static ARABIC_CATALOG: std::sync::OnceLock<&'static [(&'static str, &'static str, &'static str)]> = std::sync::OnceLock::new();
 

@@ -1041,7 +1041,15 @@ fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(target_arch = "wasm32")]
     let r = {
         let (r, files) = exporter.preview_files(&job).map_err(EngineError::Other)?;
-        s.services.download_preview(files).map_err(|e| EngineError::Other(format!("cannot download {}: {e}", r.path)))?;
+        s.services.download_preview(files).map_err(|e| {
+            let detail = format!("cannot download {}: {e}", r.path);
+            if format.is_movie() {
+                log::warn!("{detail}");
+                EngineError::Other(format!("{} The browser could not write the video file.", crate::render_queue::BROWSER_VIDEO_SAVE_FAILED))
+            } else {
+                EngineError::Other(detail)
+            }
+        })?;
         s.toast(crate::services::DOWNLOAD_UNCONFIRMED);
         r
     };

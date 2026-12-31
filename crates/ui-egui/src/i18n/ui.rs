@@ -55,6 +55,8 @@ const ROWS: &[(&str, &[(&str, &str)])] = &[
     ("ka", GEORGIAN_PANELS),
     ("sv", SWEDISH),
     ("fr", FRENCH),
+    ("de", GERMAN_VIDEO),
+    ("ru", RUSSIAN_VIDEO),
 ];
 
 /// The catalog for `language`, indexed by English source (built on first use: panels translate
@@ -71,6 +73,8 @@ fn catalog(language: &str) -> Option<&'static Index> {
     static KA: OnceLock<Index> = OnceLock::new();
     static SV: OnceLock<Index> = OnceLock::new();
     static FR: OnceLock<Index> = OnceLock::new();
+    static DE: OnceLock<Index> = OnceLock::new();
+    static RU: OnceLock<Index> = OnceLock::new();
     let (index, rows) = match language {
         "ja" => (&JA, JAPANESE),
         "zh-hans" => (&HANS, SIMPLIFIED_CHINESE),
@@ -81,6 +85,8 @@ fn catalog(language: &str) -> Option<&'static Index> {
         "es" => (&ES, SPANISH),
         "pl" => (&PL, POLISH),
         "fr" => (&FR, FRENCH),
+        "de" => (&DE, GERMAN_VIDEO),
+        "ru" => (&RU, RUSSIAN_VIDEO),
         // Georgian also reads its own rows for text the other catalogs don't have yet.
         "ka" => return Some(KA.get_or_init(|| GEORGIAN.iter().chain(GEORGIAN_PANELS).copied().collect())),
         "sv" => (&SV, SWEDISH),
@@ -179,8 +185,29 @@ pub fn tr_args(text: &str, args: &[&dyn Display]) -> String {
     out
 }
 
+const GERMAN_VIDEO: &[(&str, &str)] = &[
+    ("The video could not be saved.", "Das Video konnte nicht gespeichert werden."),
+    ("The frame size is not supported by this video format.", "Dieses Videoformat unterstützt diese Bildgröße nicht."),
+    ("The browser could not write the video file.", "Der Browser konnte die Videodatei nicht schreiben."),
+    ("The composition is no longer available.", "Die Komposition ist nicht mehr verfügbar."),
+    ("The encoder could not make a video with these settings.", "Mit diesen Einstellungen konnte kein Video erstellt werden."),
+];
+
+const RUSSIAN_VIDEO: &[(&str, &str)] = &[
+    ("The video could not be saved.", "Не удалось сохранить видео."),
+    ("The frame size is not supported by this video format.", "Этот формат видео не поддерживает такой размер кадра."),
+    ("The browser could not write the video file.", "Браузер не смог записать видеофайл."),
+    ("The composition is no longer available.", "Композиция больше недоступна."),
+    ("The encoder could not make a video with these settings.", "Не удалось создать видео с такими настройками."),
+];
+
 /// Japanese: the same rows, in the same order, as the Chinese catalogs below.
 const JAPANESE: &[(&str, &str)] = &[
+    ("The video could not be saved.", "動画を保存できませんでした。"),
+    ("The frame size is not supported by this video format.", "この動画形式ではこのフレームサイズに対応していません。"),
+    ("The browser could not write the video file.", "ブラウザーで動画ファイルを書き込めませんでした。"),
+    ("The composition is no longer available.", "コンポジションは利用できなくなりました。"),
+    ("The encoder could not make a video with these settings.", "この設定では動画を作成できませんでした。"),
     ("Views:", "画面:"),
     ("Click to sample color", "クリックして色をサンプル"),
     ("Appearance Settings…", "外観設定…"),
@@ -1329,6 +1356,11 @@ const JAPANESE: &[(&str, &str)] = &[
 ];
 
 const SIMPLIFIED_CHINESE: &[(&str, &str)] = &[
+    ("The video could not be saved.", "无法保存视频。"),
+    ("The frame size is not supported by this video format.", "此视频格式不支持此帧尺寸。"),
+    ("The browser could not write the video file.", "浏览器无法写入视频文件。"),
+    ("The composition is no longer available.", "该合成已不可用。"),
+    ("The encoder could not make a video with these settings.", "无法使用这些设置生成视频。"),
     ("Views:", "视图:"),
     ("Click to sample color", "单击以取样颜色"),
     ("Appearance Settings…", "外观设置…"),
@@ -2448,6 +2480,11 @@ const SIMPLIFIED_CHINESE: &[(&str, &str)] = &[
 
 /// Swedish (`sv`), written from the English source.
 const SWEDISH: &[(&str, &str)] = &[
+    ("The video could not be saved.", "Videon kunde inte sparas."),
+    ("The frame size is not supported by this video format.", "Videoformatet stöder inte den här bildstorleken."),
+    ("The browser could not write the video file.", "Webbläsaren kunde inte skriva videofilen."),
+    ("The composition is no longer available.", "Kompositionen är inte längre tillgänglig."),
+    ("The encoder could not make a video with these settings.", "Det gick inte att skapa en video med de här inställningarna."),
     ("Views:", "Vyer:"),
     ("Appearance Settings…", "Utseendeinställningar…"),
     ("Add to favorites", "Lägg till i favoriter"),
@@ -3726,6 +3763,11 @@ const SWEDISH: &[(&str, &str)] = &[
 ];
 
 const TRADITIONAL_CHINESE: &[(&str, &str)] = &[
+    ("The video could not be saved.", "無法儲存影片。"),
+    ("The frame size is not supported by this video format.", "此影片格式不支援這個畫格尺寸。"),
+    ("The browser could not write the video file.", "瀏覽器無法寫入影片檔案。"),
+    ("The composition is no longer available.", "該合成已無法使用。"),
+    ("The encoder could not make a video with these settings.", "無法使用這些設定產生影片。"),
     ("Views:", "檢視:"),
     ("Click to sample color", "按一下以取樣顏色"),
     ("Appearance Settings…", "外觀設定…"),
@@ -4794,6 +4836,11 @@ const TRADITIONAL_CHINESE: &[(&str, &str)] = &[
 /// Ukrainian (uk): original translations of the same interface rows as the Chinese catalogs.
 /// Technical names, key names and substituted project content keep their original spelling.
 const UKRAINIAN: &[(&str, &str)] = &[
+    ("The video could not be saved.", "Не вдалося зберегти відео."),
+    ("The frame size is not supported by this video format.", "Цей формат відео не підтримує такий розмір кадру."),
+    ("The browser could not write the video file.", "Браузеру не вдалося записати відеофайл."),
+    ("The composition is no longer available.", "Композиція більше недоступна."),
+    ("The encoder could not make a video with these settings.", "Не вдалося створити відео з цими налаштуваннями."),
     ("Views:", "Вигляди:"),
     ("Click to sample color", "Клацніть, щоб узяти зразок кольору"),
     ("Appearance Settings…", "Налаштування вигляду…"),
@@ -5378,6 +5425,11 @@ const UKRAINIAN: &[(&str, &str)] = &[
 
 // Brazilian Portuguese.
 const PORTUGUESE: &[(&str, &str)] = &[
+    ("The video could not be saved.", "Não foi possível salvar o vídeo."),
+    ("The frame size is not supported by this video format.", "Esse formato de vídeo não aceita esse tamanho de quadro."),
+    ("The browser could not write the video file.", "O navegador não conseguiu gravar o arquivo de vídeo."),
+    ("The composition is no longer available.", "A composição não está mais disponível."),
+    ("The encoder could not make a video with these settings.", "Não foi possível criar um vídeo com essas configurações."),
     ("Views:", "Visualizações:"),
     ("Click to sample color", "Clique para obter uma amostra de cor"),
     ("Export Scene to Blender...", "Exportar cena para o Blender..."),
@@ -6148,6 +6200,11 @@ const PORTUGUESE: &[(&str, &str)] = &[
 
 /// Polish (pl): original translations covering every row in the Chinese panel catalogs.
 const POLISH: &[(&str, &str)] = &[
+    ("The video could not be saved.", "Nie udało się zapisać filmu."),
+    ("The frame size is not supported by this video format.", "Ten format filmu nie obsługuje takiego rozmiaru klatki."),
+    ("The browser could not write the video file.", "Przeglądarka nie mogła zapisać pliku wideo."),
+    ("The composition is no longer available.", "Kompozycja nie jest już dostępna."),
+    ("The encoder could not make a video with these settings.", "Nie udało się utworzyć filmu z tymi ustawieniami."),
     ("Views:", "Widoki:"),
     ("Click to sample color", "Kliknij, aby pobrać próbkę koloru"),
     ("Appearance Settings…", "Ustawienia wyglądu…"),
@@ -6911,6 +6968,11 @@ const POLISH: &[(&str, &str)] = &[
 
 /// Czech (cs): original translations covering every row in the Chinese panel catalogs.
 const CZECH: &[(&str, &str)] = &[
+    ("The video could not be saved.", "Video se nepodařilo uložit."),
+    ("The frame size is not supported by this video format.", "Tento formát videa nepodporuje danou velikost snímku."),
+    ("The browser could not write the video file.", "Prohlížeč nemohl zapsat soubor s videem."),
+    ("The composition is no longer available.", "Kompozice již není k dispozici."),
+    ("The encoder could not make a video with these settings.", "S tímto nastavením se video nepodařilo vytvořit."),
     ("Views:", "Zobrazení:"),
     ("Click to sample color", "Kliknutím naberete barvu"),
     ("   OK   ", "   OK   "),
@@ -7475,6 +7537,11 @@ const CZECH: &[(&str, &str)] = &[
 /// order. Terms follow the Spanish menu catalog (composición, material de archivo, cola de procesamiento,
 /// ajuste preestablecido, método abreviado). Written from the English source.
 const SPANISH: &[(&str, &str)] = &[
+    ("The video could not be saved.", "No se pudo guardar el vídeo."),
+    ("The frame size is not supported by this video format.", "Este formato de vídeo no admite ese tamaño de fotograma."),
+    ("The browser could not write the video file.", "El navegador no pudo escribir el archivo de vídeo."),
+    ("The composition is no longer available.", "La composición ya no está disponible."),
+    ("The encoder could not make a video with these settings.", "No se pudo crear un vídeo con esos ajustes."),
     ("Views:", "Vistas:"),
     ("Click to sample color", "Haz clic para tomar una muestra de color"),
     ("Copy Source Path", "Copiar ruta de origen"),
@@ -8041,6 +8108,11 @@ const SPANISH: &[(&str, &str)] = &[
 
 /// Georgian (ka): every row of the Chinese catalogs, in the same order (the tests keep them in step).
 const GEORGIAN: &[(&str, &str)] = &[
+    ("The video could not be saved.", "ვიდეოს შენახვა ვერ მოხერხდა."),
+    ("The frame size is not supported by this video format.", "ვიდეოს ამ ფორმატს კადრის ამ ზომის მხარდაჭერა არ აქვს."),
+    ("The browser could not write the video file.", "ბრაუზერმა ვიდეოფაილი ვერ ჩაწერა."),
+    ("The composition is no longer available.", "კომპოზიცია აღარ არის ხელმისაწვდომი."),
+    ("The encoder could not make a video with these settings.", "ამ პარამეტრებით ვიდეოს შექმნა ვერ მოხერხდა."),
     ("Views:", "ხედები:"),
     ("Click to sample color", "დააწკაპუნეთ ფერის ნიმუშის ასაღებად"),
     ("Appearance Settings…", "იერსახის პარამეტრები…"),
@@ -9015,6 +9087,11 @@ const GEORGIAN_PANELS: &[(&str, &str)] = &[
 /// clé, métrage, file d'attente de rendu, chronologie, repère, estampe). A no-break space precedes
 /// `:`, `;`, `?` and `!`, and the apostrophe is the typographic one. Written from the English source.
 const FRENCH: &[(&str, &str)] = &[
+    ("The video could not be saved.", "Impossible d’enregistrer la vidéo."),
+    ("The frame size is not supported by this video format.", "Ce format vidéo ne prend pas en charge cette taille d’image."),
+    ("The browser could not write the video file.", "Le navigateur n’a pas pu écrire le fichier vidéo."),
+    ("The composition is no longer available.", "La composition n’est plus disponible."),
+    ("The encoder could not make a video with these settings.", "Impossible de créer une vidéo avec ces réglages."),
     ("Views:", "Vues\u{a0}:"),
     ("Appearance Settings…", "Paramètres d’apparence…"),
     ("Add to favorites", "Ajouter aux favoris"),

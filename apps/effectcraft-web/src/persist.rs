@@ -149,12 +149,14 @@ pub fn schedule_flush() {
         // Keys whose write failed in this flush, and the last failure.
         let mut failed: Vec<String> = vec![];
         let mut error = None;
+        let mut ordinary = false;
         loop {
             let next = STORE.lock().next_pending();
             let Some(p) = next else { break };
             if p.script_version.is_none() && failed.contains(&p.key) {
                 continue;
             }
+            ordinary |= p.script_version.is_none();
             let result = match &p.data {
                 Some(d) => JsFuture::from(store_put(&p.key, js_sys::Uint8Array::from(&d[..]), p.modified)).await,
                 None => JsFuture::from(store_delete(&p.key)).await,
@@ -191,6 +193,11 @@ pub fn schedule_flush() {
             }
         }
         FLUSHING.with(|f| f.set(false));
+        // Ordinary writes have no project-save receipt to wake the editor. Publish the
+        // leave guard in the next pass, with any failed writes already back in the queue.
+        if ordinary {
+            crate::repaint();
+        }
         let waiters = FLUSH_WAITERS.with(|w| std::mem::take(&mut *w.borrow_mut()));
         match &error {
             None => {

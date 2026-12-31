@@ -105,10 +105,25 @@ impl Exporter for FileExporter {
                     timing: Some(r.timing),
                 }),
                 Err(effectcraft_export::ExportError::Cancelled) => Err(effectcraft_engine::render_queue::CANCELLED.into()),
+                #[cfg(target_arch = "wasm32")]
+                Err(e) if job.item.output.format.is_movie() => Err(video_save_error(&e)),
                 Err(e) => Err(e.to_string()),
             }
         })
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn video_save_error(error: &effectcraft_export::ExportError) -> String {
+    use effectcraft_export::ExportError;
+    // The technical reason remains in the export log. Report what went wrong in the editor.
+    let reason = match error {
+        ExportError::Encode(detail) if detail.starts_with("invalid dimensions ") => "The frame size is not supported by this video format.",
+        ExportError::Io(_) => "The browser could not write the video file.",
+        ExportError::NoComp => "The composition is no longer available.",
+        _ => "The encoder could not make a video with these settings.",
+    };
+    format!("{} {reason}", effectcraft_engine::render_queue::BROWSER_VIDEO_SAVE_FAILED)
 }
 
 /// The memory the system can hand out now, for an export's Auto CPU frames in flight (#1615).

@@ -142,6 +142,8 @@ pub type LocalFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output =
 
 /// The error string an [`Exporter`] returns when cancelled.
 pub const CANCELLED: &str = "cancelled";
+/// Start of a browser movie export error; followed by the reason in plain language.
+pub const BROWSER_VIDEO_SAVE_FAILED: &str = "The video could not be saved.";
 
 /// Live progress of a render job (serde for agents / the control channel).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -891,7 +893,8 @@ impl Session {
                                 i.render = false;
                             }
                             i.render_time = Some(*seconds);
-                            if output.is_some() {
+                            if output.is_some() || (cfg!(target_arch = "wasm32") && i.output.format.is_movie()) {
+                                // A failed or stopped web render must not show an earlier movie as this result.
                                 i.last_output = output.clone();
                             }
                             i.last_timing = timing.clone();
@@ -920,7 +923,11 @@ impl Session {
             let stopped = updates.iter().any(|u| matches!(u, ItemUpdate::Finished { status: RenderStatus::UserStopped, .. }));
             // The reason is otherwise only in the Status column's tooltip (#568).
             let msg = if let [only] = failures.as_slice() {
-                format!("Render finished with 1 failed item(s): {only}")
+                if cfg!(target_arch = "wasm32") && only.starts_with(BROWSER_VIDEO_SAVE_FAILED) {
+                    (*only).to_string()
+                } else {
+                    format!("Render finished with 1 failed item(s): {only}")
+                }
             } else if let Some(first) = failures.first() {
                 format!("Render finished with {failed} failed item(s), first: {first}")
             } else if stopped {
