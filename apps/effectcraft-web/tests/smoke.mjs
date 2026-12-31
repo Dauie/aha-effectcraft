@@ -28,6 +28,7 @@ import { checkHeldIntake } from "./held-intake.mjs";
 import { checkScriptSaveOrder } from "./script-save-order.mjs";
 import { checkSnapshotRecovery } from "./snapshot-recovery.mjs";
 import { checkLatePickedReceipt, checkScriptPathsAndBacklog } from "./final-receipts.mjs";
+import { checkRefusedScriptDestination, checkScriptDestinations } from "./script-destinations.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -669,6 +670,8 @@ try {
   report.steps.latePickedReceipt = await checkLatePickedReceipt(js);
   await js(`effectcraft.saveToBrowser()`);
   report.steps.scriptPathsAndBacklog = await checkScriptPathsAndBacklog(js);
+  report.steps.scriptDestinations = await checkScriptDestinations(js);
+  report.steps.refusedScriptDestination = await checkRefusedScriptDestination(js);
   report.steps.snapshotRecovery = await checkSnapshotRecovery(js, async () => {
     await js(`window.recoveryTestOldDocument = true`);
     await send("Page.reload", {});

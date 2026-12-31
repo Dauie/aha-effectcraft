@@ -213,12 +213,11 @@ fn prepare(app: &EffectcraftApp, save: Save) -> Result<(Snapshot, Option<Prepare
             download_baseline: DownloadBaseline::KeepLastFile,
         };
         let rules = rules(&name)?;
-        let choice = begin_destination();
         // Permission must be requested from the original gesture, before the encoder runs.
         let permission = browser_write_queue::prepare_write(intent, &name);
         let bytes = session.browser_project_text(&name).map_err(|e| e.to_string())?.into_bytes();
         rules.check(&name, bytes.len() as u64).map_err(|e| e.to_string())?;
-        Ok((name, reuse, intent, rules, bytes, permission, choice))
+        Ok((name, reuse, intent, rules, bytes, permission, begin_destination()))
     })();
     match prepared {
         Ok((name, reuse, intent, rules, bytes, permission, choice)) => Ok((
@@ -374,30 +373,30 @@ pub(crate) fn poll(app: &mut EffectcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Reject a full waiting queue before running the encoder. An otherwise empty queue can
-/// accept one large project; the table's permanent copies and the in-flight write are not waiting.
-pub(crate) fn begin_script_save() -> std::io::Result<u64> {
+/// Refuse a full queue before encoding unless this save would free its own waiting copy.
+/// If it might fit, allow one temporary encoded copy; staging checks its exact length.
+pub(crate) fn begin_script_save(destination: effectcraft_engine::BrowserScriptDestination<'_>) -> std::io::Result<()> {
     if crate::is_worker() {
         return Err(std::io::Error::other("This worker has no browser file table"));
     }
-    let choice = begin_destination();
-    if crate::files::STORE.script_waiting_bytes() >= SCRIPT_WAITING_LIMIT {
-        return Err(crate::store::script_backlog_full());
-    }
-    Ok(choice)
+    rules(destination.asked).map_err(std::io::Error::other)?;
+    crate::files::STORE.check_script_waiting(destination, SCRIPT_WAITING_LIMIT)
 }
 
 /// The script can only run past Save once its bytes are reachable from the app's file table.
-pub(crate) fn stage_script(save: effectcraft_engine::BrowserScriptSave, owned: Option<(&str, u64)>) -> std::io::Result<(String, u64)> {
-    let effectcraft_engine::BrowserScriptSave { choice, epoch, revision, project, name, stored, bytes } = save;
+pub(crate) fn stage_script(save: effectcraft_engine::BrowserScriptSave<'_>) -> std::io::Result<(String, u64)> {
+    let effectcraft_engine::BrowserScriptSave { destination, revision, project, bytes } = save;
     let store = &crate::files::STORE;
-    let asked = crate::store::script_project_path(&name);
+    let asked = destination.asked;
+    let epoch = destination.epoch;
     let size = bytes.len() as u64;
-    rules(&asked).and_then(|rules| rules.check(&asked, size).map_err(|error| error.to_string())).map_err(std::io::Error::other)?;
-    let basename = asked.rsplit('/').next().unwrap_or(&asked);
+    rules(asked).and_then(|rules| rules.check(asked, size).map_err(|error| error.to_string())).map_err(std::io::Error::other)?;
+    let basename = asked.rsplit('/').next().unwrap_or(asked);
     // Preserve the typed name when a script re-saves its exact collision copy.
-    let original = stored.then(|| store.project_name(&asked)).flatten();
-    let staged = store.stage_script_project(&asked, stored, owned, bytes.clone(), SCRIPT_WAITING_LIMIT)?;
+    let own_path = destination.current.is_some_and(|(path, _)| crate::store::script_project_path(path) == asked);
+    let original = (destination.stored || own_path).then(|| store.project_name(asked)).flatten();
+    let staged = store.stage_script_project(destination, bytes.clone(), SCRIPT_WAITING_LIMIT)?;
+    let choice = begin_destination();
     store.remember_project_name(&staged.path, original.as_deref().unwrap_or(basename), &bytes);
     STATE.with_borrow_mut(|state| {
         if let Some(replaced) = staged.replaced {

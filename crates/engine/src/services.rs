@@ -43,9 +43,13 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// A literal write requested by the script File API, not a project Save or an export.
+    fn write_script_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file(path, data)
+    }
     /// Check the browser's waiting-byte limit before a script starts encoding its save.
     #[cfg(target_arch = "wasm32")]
-    fn begin_script_project_save(&self) -> std::io::Result<u64> {
+    fn begin_script_project_save(&self, _destination: crate::BrowserScriptDestination<'_>) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser file table is available"))
     }
     /// Resolve a script's virtual project path. The optional ticket says which entry the script
@@ -56,7 +60,7 @@ pub trait Services: Send + Sync {
     }
     /// Make a script's exact copy readable immediately; browser storage confirms it later.
     #[cfg(target_arch = "wasm32")]
-    fn stage_script_project(&self, _save: crate::BrowserScriptSave, _owned: Option<(&str, u64)>) -> std::io::Result<(String, u64)> {
+    fn stage_script_project(&self, _save: crate::BrowserScriptSave<'_>) -> std::io::Result<(String, u64)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser file table is available"))
     }
     /// The table's entry identity and whether it still awaits a durable script-save receipt.

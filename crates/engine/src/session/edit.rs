@@ -248,6 +248,7 @@ impl Session {
         #[cfg(target_arch = "wasm32")]
         {
             self.browser_project_entry = None;
+            self.browser_script_alias = None;
             self.browser_provisional_open = None;
         }
         p.fix_next_id();

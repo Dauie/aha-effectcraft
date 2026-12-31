@@ -130,8 +130,13 @@ impl Services for WebServices {
         }
         Ok(())
     }
-    fn begin_script_project_save(&self) -> std::io::Result<u64> {
-        crate::project_save::begin_script_save()
+    fn write_script_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        let result = self.write_file(path, data);
+        STORE.note_script_file_write(path);
+        result
+    }
+    fn begin_script_project_save(&self, destination: effectcraft_engine::BrowserScriptDestination<'_>) -> std::io::Result<()> {
+        crate::project_save::begin_script_save(destination)
     }
     fn browser_script_project_path(&self, path: &str, stored: bool) -> (String, Option<u64>) {
         if !stored && let Some((actual, version)) = STORE.script_project_target(path) {
@@ -139,8 +144,8 @@ impl Services for WebServices {
         }
         (crate::store::script_project_path(path), None)
     }
-    fn stage_script_project(&self, save: effectcraft_engine::BrowserScriptSave, owned: Option<(&str, u64)>) -> std::io::Result<(String, u64)> {
-        crate::project_save::stage_script(save, owned)
+    fn stage_script_project(&self, save: effectcraft_engine::BrowserScriptSave<'_>) -> std::io::Result<(String, u64)> {
+        crate::project_save::stage_script(save)
     }
     fn browser_project_entry(&self, path: &str) -> Option<(u64, bool)> {
         STORE.project_entry(path)

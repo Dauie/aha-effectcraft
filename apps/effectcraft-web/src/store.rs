@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use effectcraft_engine::BrowserScriptDestination;
 use effectcraft_engine::config::{ConfigStore, FileOps};
 
 /// Prefix of configuration entries.
@@ -69,7 +70,8 @@ pub struct Mirror {
     dirty: VecDeque<String>,
     ordered: VecDeque<Pending>,
     script_waiting: usize,
-    unconfirmed_scripts: BTreeMap<String, u64>,
+    // (staged version, project epoch); a different project may not take its unconfirmed copy.
+    unconfirmed_scripts: BTreeMap<String, (u64, u64)>,
     /// Script-requested full path → this tab's actual file and the exact entry it wrote.
     script_targets: BTreeMap<String, (String, u64)>,
     /// The last [`Entry::version`] given.
@@ -168,6 +170,59 @@ impl Mirror {
     pub fn has_pending(&self) -> bool {
         !self.ordered.is_empty() || !self.dirty.is_empty()
     }
+
+    fn saved_script_target(&self, request: BrowserScriptDestination<'_>, asked: &str) -> Option<(String, u64)> {
+        if request.invented {
+            return None;
+        }
+        let (path, ticket) = if let Some((path, ticket)) = current_script_path(request, asked) {
+            (path, ticket?)
+        } else if request.stored {
+            return None;
+        } else {
+            let (path, ticket) = self.script_targets.get(asked)?;
+            (path.as_str(), *ticket)
+        };
+        let key = file_key(path);
+        self.get(&key).filter(|entry| entry.persist && entry.version == ticket)?;
+        let owns_version = request.current == Some((path, Some(ticket)));
+        if !owns_version && self.unconfirmed_scripts.get(&key).is_some_and(|&(_, epoch)| epoch != request.epoch) {
+            return None;
+        }
+        Some((path.to_owned(), ticket))
+    }
+
+    fn replaceable_script_write(&self, target: Option<&(String, u64)>) -> Option<usize> {
+        let (path, version) = target?;
+        let key = file_key(path);
+        self.ordered.iter().position(|write| write.key == key && write.script_version == Some(*version))
+    }
+
+    fn script_bytes_after_replacement(&self, replace: Option<usize>) -> usize {
+        self.script_waiting - replace.and_then(|i| self.ordered[i].data.as_ref()).map_or(0, |data| data.len())
+    }
+
+    fn script_binding(&self, request: BrowserScriptDestination<'_>, asked: String, reusing: bool) -> Option<String> {
+        if request.invented {
+            return None;
+        }
+        if let Some((current, _)) = current_script_path(request, &asked) {
+            // An in-place write advances the valid tickets below; it need not claim a new alias.
+            if reusing {
+                return None;
+            }
+            if let Some(original) = request.opened_as {
+                // If another write retargeted the old name in the meantime, don't take it back.
+                let still_ours = self.script_targets.get(original).map_or(original == asked, |(target, _)| target == current);
+                return still_ours.then(|| original.to_owned());
+            }
+        }
+        (!request.stored).then_some(asked)
+    }
+}
+
+fn current_script_path<'a>(request: BrowserScriptDestination<'a>, asked: &str) -> Option<(&'a str, Option<u64>)> {
+    request.current.filter(|(path, _)| script_project_path(path) == asked)
 }
 
 /// The key of a file-table path (`/a/b.mov` → `files/a/b.mov`).
@@ -397,46 +452,58 @@ impl Store {
         mirror.get(&file_key(path)).map(|_| (path.clone(), *version))
     }
 
+    /// A literal File write takes precedence over the previous alias of that same name only.
+    pub fn note_script_file_write(&self, path: &str) {
+        let mut mirror = self.lock();
+        if let Some(version) = mirror.get(&file_key(path)).map(|entry| entry.version)
+            && let Some(target) = mirror.script_targets.get_mut(&script_project_path(path))
+        {
+            *target = (path.to_owned(), version);
+        }
+    }
+
+    pub fn check_script_waiting(&self, request: BrowserScriptDestination<'_>, limit: usize) -> std::io::Result<()> {
+        let mirror = self.lock();
+        let previous = mirror.saved_script_target(request, &script_project_path(request.asked));
+        let waiting = mirror.script_bytes_after_replacement(mirror.replaceable_script_write(previous.as_ref()));
+        if waiting != 0 && waiting >= limit { Err(script_backlog_full()) } else { Ok(()) }
+    }
+
+    #[cfg(test)]
     pub fn script_waiting_bytes(&self) -> usize {
         self.lock().script_waiting
     }
 
-    /// Keep the latest staged bytes readable and keep exact writes for distinct targets. A
-    /// not-yet-started write for the same storage key is replaced rather than retained twice.
-    pub fn stage_script_project(&self, asked: &str, stored: bool, owned: Option<(&str, u64)>, data: Arc<[u8]>, limit: usize) -> std::io::Result<StagedScript> {
-        let asked = script_project_path(asked);
+    /// Keep the latest table bytes readable. Replace only an unstarted save of this project
+    /// at its own destination, keeping the exact receipts of other projects and started writes.
+    pub fn stage_script_project(&self, request: BrowserScriptDestination<'_>, data: Arc<[u8]>, limit: usize) -> std::io::Result<StagedScript> {
+        let asked = script_project_path(request.asked);
         let modified = self.now();
         let mut mirror = self.lock();
-        let previous = if stored {
-            owned.filter(|(path, _)| file_key(path) == file_key(&asked))
-        } else {
-            mirror.script_targets.get(&asked).map(|(path, version)| (path.as_str(), *version))
-        };
-        let previous = previous.filter(|(path, version)| mirror.get(&file_key(path)).is_some_and(|entry| entry.persist && entry.version == *version));
-        let prior_version = previous.map(|(_, version)| version);
-        let path =
-            previous.map_or_else(|| unused_file_path(&mirror, &format!("/{}", asked.rsplit('/').next().unwrap_or_default())), |(path, _)| path.to_owned());
-        let key = file_key(&path);
-        let replace = mirror.ordered.iter().position(|write| write.key == key && write.script_version.is_some());
-        let replaced_len = replace.and_then(|i| mirror.ordered[i].data.as_ref()).map_or(0, |data| data.len());
-        let waiting = mirror.script_waiting - replaced_len;
+        let previous = mirror.saved_script_target(request, &asked);
+        let replace = mirror.replaceable_script_write(previous.as_ref());
+        let waiting = mirror.script_bytes_after_replacement(replace);
         if waiting != 0 && waiting.saturating_add(data.len()) > limit {
             return Err(script_backlog_full());
         }
+        let binding = mirror.script_binding(request, asked.clone(), previous.is_some());
+        let prior_version = previous.as_ref().map(|(_, version)| *version);
+        let path = previous.map_or_else(|| unused_file_path(&mirror, &format!("/{}", asked.rsplit('/').next().unwrap_or_default())), |(path, _)| path);
+        let key = file_key(&path);
         let replaced = replace.and_then(|i| mirror.ordered.remove(i)).and_then(|write| write.script_version);
         while let Some(earlier) = mirror.next_regular() {
             mirror.ordered.push_back(earlier);
         }
         mirror.load(&key, data.clone(), modified);
         let version = mirror.version;
-        mirror.unconfirmed_scripts.insert(key.clone(), version);
+        mirror.unconfirmed_scripts.insert(key.clone(), (version, request.epoch));
         for (target, ticket) in mirror.script_targets.values_mut() {
             if target == &path && Some(*ticket) == prior_version {
                 *ticket = version;
             }
         }
-        if !stored {
-            mirror.script_targets.insert(asked, (path.clone(), version));
+        if let Some(binding) = binding {
+            mirror.script_targets.insert(binding, (path.clone(), version));
         }
         mirror.script_waiting = waiting.saturating_add(data.len());
         mirror.ordered.push_back(Pending { key, data: Some(data), modified, script_version: Some(version) });
@@ -463,7 +530,7 @@ impl Store {
     /// A receipt for an older entry must not confirm its newer replacement in the table.
     pub fn confirm_script_project(&self, key: &str, version: u64) {
         let mut mirror = self.lock();
-        if mirror.unconfirmed_scripts.get(key) == Some(&version) {
+        if mirror.unconfirmed_scripts.get(key).is_some_and(|&(ticket, _)| ticket == version) {
             mirror.unconfirmed_scripts.remove(key);
         }
     }
@@ -783,11 +850,105 @@ impl SnapshotMeta {
 mod tests {
     use super::*;
 
+    fn named(asked: &str) -> BrowserScriptDestination<'_> {
+        BrowserScriptDestination { asked, invented: false, stored: false, current: None, opened_as: None, epoch: 1 }
+    }
+
+    #[test]
+    fn unnamed_projects_get_separate_files() {
+        let name = "/Untitled Project.ecproj";
+        for explicit_first in [true, false] {
+            let store = Store::default();
+            let scope = if explicit_first { [false, true, true] } else { [true, true, false] };
+            let saves = scope
+                .into_iter()
+                .enumerate()
+                .map(|(i, invented)| {
+                    let request = BrowserScriptDestination { invented, epoch: i as u64, ..named(name) };
+                    store.stage_script_project(request, Arc::from([i as u8]), 8).unwrap()
+                })
+                .collect::<Vec<_>>();
+            let [a, b, c] = saves.as_slice() else { panic!("expected three saves") };
+            assert!(a.path != b.path && a.path != c.path && b.path != c.path);
+            for (i, save) in saves.iter().enumerate() {
+                assert_eq!(store.file(&save.path).as_deref(), Some([i as u8].as_slice()));
+                assert_eq!(save.replaced, None);
+            }
+            let explicit = if explicit_first { a } else { c };
+            assert_eq!(store.script_project_target(name), Some((explicit.path.clone(), explicit.version)));
+            assert_eq!(store.lock().take_pending().len(), 3);
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_alias_cannot_replace_another_projects_copy() {
+        let store = Store::default();
+        let request = named("/a/Linden.ecproj");
+        let a = store.stage_script_project(request, Arc::from([1]), 5).unwrap();
+        let other = BrowserScriptDestination { epoch: 2, ..request };
+        let b = store.stage_script_project(other, Arc::from([2]), 5).unwrap();
+        assert_ne!(a.path, b.path);
+        assert_eq!(b.replaced, None);
+        assert_eq!(store.file(&a.path).as_deref(), Some([1].as_slice()));
+        assert_eq!(store.lock().take_pending().len(), 2);
+    }
+
+    #[test]
+    fn explicit_own_path_uses_its_exact_receipt() {
+        let store = Store::default();
+        let name = "/Linden.ecproj";
+        store.put_file(name, Arc::from([1]), true);
+        let (version, _) = store.project_entry(name).unwrap();
+        let own = BrowserScriptDestination { current: Some((name, Some(version))), ..named("/a/../Linden.ecproj") };
+        let saved = store.stage_script_project(own, Arc::from([2]), 8).unwrap();
+        assert_eq!(saved.path, name);
+        assert!(store.script_project_target(name).is_none());
+        let other = store.stage_script_project(named(name), Arc::from([3]), 8).unwrap();
+        assert_ne!(other.path, name);
+        store.put_file(name, Arc::from([4]), true);
+        let stale = BrowserScriptDestination { current: Some((name, Some(saved.version))), ..own };
+        let fork = store.stage_script_project(stale, Arc::from([5]), 8).unwrap();
+        assert_ne!(fork.path, name);
+        assert_ne!(fork.path, other.path);
+        assert_eq!(store.file(name).as_deref(), Some([4].as_slice()));
+    }
+
+    #[test]
+    fn only_the_alias_used_to_open_moves_to_a_fork() {
+        let store = Store::default();
+        let name = "/a/Linden.ecproj";
+        let other = "/b/Linden.ecproj";
+        let a = store.stage_script_project(named(name), Arc::from([1]), 8).unwrap();
+        store.lock().script_targets.insert(other.to_owned(), (a.path.clone(), a.version));
+        store.put_file(&a.path, Arc::from([2]), true);
+        let request = BrowserScriptDestination { stored: true, current: Some((&a.path, None)), opened_as: Some(name), ..named(&a.path) };
+        let fork = store.stage_script_project(request, Arc::from([3]), 8).unwrap();
+        assert_eq!(store.script_project_target(name), Some((fork.path.clone(), fork.version)));
+        assert_eq!(store.script_project_target(other), Some((a.path.clone(), a.version)));
+        assert_eq!(store.file(&a.path).as_deref(), Some([2].as_slice()));
+    }
+
+    #[test]
+    fn literal_file_write_changes_only_its_named_alias() {
+        let store = Store::default();
+        let name = "/a/Linden.ecproj";
+        let other = "/b/Linden.ecproj";
+        let a = store.stage_script_project(named(name), Arc::from([1]), 8).unwrap();
+        let b = store.stage_script_project(named(other), Arc::from([2]), 8).unwrap();
+        store.put_file(name, Arc::from([3]), true);
+        assert_eq!(store.script_project_target(name), Some((a.path.clone(), a.version)));
+        store.note_script_file_write(name);
+        let (new_version, _) = store.project_entry(name).unwrap();
+        assert_eq!(store.script_project_target(name), Some((name.to_owned(), new_version)));
+        assert_eq!(store.script_project_target(other), Some((b.path, b.version)));
+        assert_eq!(store.file(&a.path).as_deref(), Some([1].as_slice()));
+    }
+
     #[test]
     fn only_a_started_script_write_survives_many_same_path_replacements() {
         let store = Store::default();
         store.put_file("/Field Map.ecproj", Arc::from([0]), true);
-        let stage = |byte| store.stage_script_project("/Field Map.ecproj", false, None, Arc::from([byte]), 8).unwrap();
+        let stage = |byte| store.stage_script_project(named("/Field Map.ecproj"), Arc::from([byte]), 8).unwrap();
         let first = stage(1);
         let running = {
             let mut mirror = store.lock();
@@ -816,7 +977,7 @@ mod tests {
     #[test]
     fn script_backlog_refuses_without_registering_the_file_and_one_large_copy_alone_is_allowed() {
         let store = Store::default();
-        let stage = |name, data: &[u8]| store.stage_script_project(name, false, None, Arc::from(data), 5);
+        let stage = |name, data: &[u8]| store.stage_script_project(named(name), Arc::from(data), 5);
         let a = stage("/a.ecproj", &[1, 2]).unwrap();
         let b = stage("/b.ecproj", &[3, 4]).unwrap();
         assert!(stage("/refused.ecproj", &[5, 6]).is_err());
@@ -835,18 +996,41 @@ mod tests {
     }
 
     #[test]
+    fn full_queue_preflight_subtracts_only_the_owned_waiting_copy() {
+        let store = Store::default();
+        let a = named("/a.ecproj");
+        let b = named("/b.ecproj");
+        let old = store.stage_script_project(a, Arc::from([1; 2]), 5).unwrap();
+        store.stage_script_project(b, Arc::from([2; 3]), 5).unwrap();
+        let foreign = BrowserScriptDestination { epoch: 2, ..a };
+        assert_eq!(store.check_script_waiting(foreign, 5).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert!(store.check_script_waiting(a, 5).is_ok());
+        assert!(store.stage_script_project(a, Arc::from([3; 3]), 5).is_err());
+        let same = store.stage_script_project(a, Arc::from([4; 2]), 5).unwrap();
+        assert_eq!((same.path, same.replaced), (old.path, Some(old.version)));
+        assert_eq!(store.script_waiting_bytes(), 5);
+        store.lock().take_pending();
+        let oversized = store.stage_script_project(a, Arc::from([5; 8]), 5).unwrap();
+        assert!(store.check_script_waiting(a, 5).is_ok());
+        let newest = store.stage_script_project(a, Arc::from([6; 9]), 5).unwrap();
+        assert_eq!((newest.path, newest.replaced), (oversized.path, Some(oversized.version)));
+        assert_eq!(store.script_waiting_bytes(), 9);
+    }
+
+    #[test]
     fn script_paths_remember_a_live_copy_but_do_not_overwrite_someone_elses_write() {
         let store = Store::default();
         store.put_file("/Field.ecproj", Arc::from([0]), true);
-        let first = store.stage_script_project(r"/a\scratch\..\Field.ecproj", false, None, Arc::from([1]), 8).unwrap();
-        let other = store.stage_script_project("/backup/Field.ecproj", false, None, Arc::from([2]), 8).unwrap();
+        let first = store.stage_script_project(named(r"/a\scratch\..\Field.ecproj"), Arc::from([1]), 8).unwrap();
+        let other = store.stage_script_project(named("/backup/Field.ecproj"), Arc::from([2]), 8).unwrap();
         assert_ne!(first.path, other.path);
         assert_eq!(store.script_project_target("/a/Field.ecproj"), Some((first.path.clone(), first.version)));
-        let second = store.stage_script_project(&first.path, true, Some((&first.path, first.version)), Arc::from([3]), 8).unwrap();
+        let exact = BrowserScriptDestination { stored: true, current: Some((&first.path, Some(first.version))), ..named(&first.path) };
+        let second = store.stage_script_project(exact, Arc::from([3]), 8).unwrap();
         assert_eq!(second.path, first.path);
         assert_eq!(store.script_project_target("/a/Field.ecproj"), Some((second.path.clone(), second.version)));
         store.put_file(&second.path, Arc::from([9]), true);
-        let third = store.stage_script_project("/a/Field.ecproj", false, None, Arc::from([4]), 8).unwrap();
+        let third = store.stage_script_project(named("/a/Field.ecproj"), Arc::from([4]), 8).unwrap();
         assert_ne!(third.path, second.path);
         assert_eq!(store.file(&second.path).as_deref(), Some([9].as_slice()));
         assert_eq!(store.file("/Field.ecproj").as_deref(), Some([0].as_slice()));

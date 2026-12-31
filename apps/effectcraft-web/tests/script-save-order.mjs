@@ -71,13 +71,12 @@ export async function checkScriptSaveOrder(js) {
 
       const conflict = '/Normal overlap.ecproj';
       await effectcraft.saveToBrowser(conflict);
-      const untouched = text(conflict);
       const repeat = await script('app.project.save(new File("' + conflict + '")); app.project.items.addComp("Repeat latest", 32, 32, 1, 1, 24); app.project.save(new File("' + conflict + '")); app.project.file.name;');
-      assert(repeat.ok && repeat.result === 'Normal overlap (2).ecproj', 'same name must retain the script copy, not overwrite an unrelated project');
+      assert(repeat.ok && repeat.result === conflict.slice(1), 'the current project must save in place while it still owns this exact stored version');
       await effectcraft.flush();
-      await wait(async () => downloads.length >= 4 && (await effectcraft.inspect()).ui.status?.includes(repeat.result), 'download and notice must name the actual stored collision copy');
+      await wait(async () => downloads.length >= 4 && (await effectcraft.inspect()).ui.status?.includes(repeat.result), 'download and notice must name the in-place save');
       assert(downloads.length === 4 && downloads[3][0] === repeat.result && (await downloads[3][1]).includes('Repeat latest'), 'same-path writes not yet started must offer only the newest captured bytes under the name written');
-      assert(text('/' + repeat.result).includes('Repeat latest') && text(conflict) === untouched, 'the table must hold the latest eligible copy and retain the other file');
+      assert(text(conflict).includes('Repeat latest'), 'the current file must contain the latest eligible bytes');
       return {scriptCopies: [a, b], reopened: reopened.path, footage: names, tableRefused: true, sameName: repeat.result};
     } finally {
       if (picker) Object.defineProperty(window, 'showSaveFilePicker', picker);

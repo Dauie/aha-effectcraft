@@ -43,8 +43,10 @@ fn open_command(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(target_arch = "wasm32")]
     if s.running_for_script() {
         let asked = str_p(p, "path").ok_or_else(|| bad("file.open", "missing `path`"))?;
-        let (path, ticket) = s.services.browser_script_project_path(asked, b_p(p, "storedProject").unwrap_or(false));
+        let stored = b_p(p, "storedProject").unwrap_or(false);
+        let (path, ticket) = s.services.browser_script_project_path(asked, stored);
         let result = open_path(s, &path)?;
+        s.browser_script_alias = (!stored).then(|| s.services.browser_script_project_path(asked, true).0);
         if ticket.is_some() && ticket != s.browser_project_entry {
             // A stale alias can read that table file but cannot claim someone else's write.
             s.browser_project_entry = None;
@@ -157,6 +159,9 @@ impl Session {
         self.note_project_path(&path);
         self.browser_project_entry = self.services.browser_project_entry(&path).map(|(version, _)| version);
         self.browser_provisional_open = None;
+        if self.path.as_ref() != Some(&path) {
+            self.browser_script_alias = None;
+        }
         self.path = Some(path);
         self.saved_project = project;
         self.saved_revision = revision;
@@ -166,32 +171,30 @@ impl Session {
 /// A script can open its exact table copy immediately. Only the asynchronous receipt may
 /// make the version clean; neither staging in memory nor offering a download does that.
 #[cfg(target_arch = "wasm32")]
-fn save_to(s: &mut Session, path: &str, stored: bool) -> Result<Value> {
+fn save_to(s: &mut Session, path: &str, stored: bool, invented: bool) -> Result<Value> {
     let refusal = |error: &dyn std::fmt::Display| EngineError::Other(format!("Could not save {path}: {error}"));
+    let (asked, _) = s.services.browser_script_project_path(path, true);
+    let current = s.path.as_deref().map(|path| (path, s.browser_project_entry));
+    let same_path = current.is_some_and(|(path, _)| s.services.browser_script_project_path(path, true).0 == asked);
+    let opened_as = if same_path { s.browser_script_alias.as_deref() } else { None };
+    let destination = crate::BrowserScriptDestination { asked: &asked, invented, stored, current, opened_as, epoch: s.script_ui.project_epoch };
     let staged = (|| {
-        let choice = s.services.begin_script_project_save()?;
-        let (name, _) = s.services.browser_script_project_path(path, true);
-        let bytes = file_text(s, &name).map_err(|error| std::io::Error::other(error.to_string()))?.into_bytes();
+        s.services.begin_script_project_save(destination)?;
+        let bytes = file_text(s, &asked).map_err(|error| std::io::Error::other(error.to_string()))?.into_bytes();
         let len = bytes.len();
-        let owned = s.path.as_deref().zip(s.browser_project_entry);
-        let (path, version) = s.services.stage_script_project(
-            crate::BrowserScriptSave {
-                choice,
-                epoch: s.script_ui.project_epoch,
-                revision: s.revision,
-                project: std::sync::Arc::clone(&s.project),
-                name,
-                stored,
-                bytes: bytes.into(),
-            },
-            owned,
-        )?;
+        let (path, version) = s.services.stage_script_project(crate::BrowserScriptSave {
+            destination,
+            revision: s.revision,
+            project: std::sync::Arc::clone(&s.project),
+            bytes: bytes.into(),
+        })?;
         std::io::Result::Ok((path, version, len))
     })();
     let (staged, version, len) = match staged {
         Ok(saved) => saved,
         Err(error) => {
-            if error.kind() == std::io::ErrorKind::WouldBlock && !s.is_dirty() {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                // An earlier accepted receipt must not clear the refused save's unsaved mark.
                 s.mark_unsaved();
             }
             return Err(refusal(&error));
@@ -200,6 +203,11 @@ fn save_to(s: &mut Session, path: &str, stored: bool) -> Result<Value> {
     if !s.is_dirty() {
         s.saved_revision = s.revision.wrapping_sub(1);
     }
+    s.browser_script_alias = match (invented, stored, opened_as) {
+        (_, _, Some(alias)) => Some(alias.to_owned()),
+        (false, false, None) => Some(asked),
+        _ => None,
+    };
     s.browser_project_entry = Some(version);
     s.browser_provisional_open = None;
     s.project_stamp = s.services.stamp(&staged);
@@ -210,7 +218,7 @@ fn save_to(s: &mut Session, path: &str, stored: bool) -> Result<Value> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_to(s: &mut Session, path: &str, _stored: bool) -> Result<Value> {
+fn save_to(s: &mut Session, path: &str, _stored: bool, _invented: bool) -> Result<Value> {
     let json = file_text(s, path)?;
     s.services.write_file(path, json.as_bytes()).map_err(|e| EngineError::Other(format!("cannot write {path}: {e}")))?;
     s.path = Some(path.to_string());
@@ -234,22 +242,23 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let requested = str_p(p, "path");
     let stored = requested.is_none() && s.path.is_some() || b_p(p, "storedProject").unwrap_or(false);
     let path = requested.map(str::to_owned).or_else(|| s.path.clone());
+    let invented = path.is_none();
     #[cfg(target_arch = "wasm32")]
     let path = path.or_else(|| s.running_for_script().then(|| format!("/{}.ecproj", s.project_name())));
     let path = path.ok_or_else(|| bad("file.save", "no path: use file.saveAs {path}"))?;
-    save_to(s, &path, stored)
+    save_to(s, &path, stored, invented)
 }
 
 fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("file.saveAs", "missing `path`"))?;
-    save_to(s, path, b_p(p, "storedProject").unwrap_or(false))
+    save_to(s, path, b_p(p, "storedProject").unwrap_or(false), false)
 }
 
 fn increment_save(s: &mut Session, _: &Value) -> Result<Value> {
     let cur = s.path.clone().ok_or_else(|| bad("file.incrementAndSave", "save the project first"))?;
     // After Effects: `Intro.aep` → `Intro 2.aep` → `Intro 3.aep`.
     let next = crate::autosave::increment_path(&cur, |p| s.file_ops().is_file(std::path::Path::new(p)));
-    save_to(s, &next, false)
+    save_to(s, &next, false, false)
 }
 
 fn revert(s: &mut Session, _: &Value) -> Result<Value> {

@@ -122,6 +122,9 @@ pub struct Session {
     pub saved_project: Arc<Project>,
     #[cfg(target_arch = "wasm32")]
     pub browser_project_entry: Option<u64>,
+    /// The full name the script used to open or save this project, not its generated storage path.
+    #[cfg(target_arch = "wasm32")]
+    pub browser_script_alias: Option<String>,
     /// When an unconfirmed table copy was opened: (its entry version, opening revision).
     #[cfg(target_arch = "wasm32")]
     pub browser_provisional_open: Option<(u64, u64)>,
@@ -332,15 +335,23 @@ pub type CommandGate = Arc<dyn Fn(&mut Session, &str, &Value) -> std::result::Re
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScriptCalls(u32);
 
+/// A script save destination. The browser uses the same request for preflight and staging.
+#[derive(Clone, Copy)]
+pub struct BrowserScriptDestination<'a> {
+    pub asked: &'a str,
+    pub invented: bool,
+    pub stored: bool,
+    pub current: Option<(&'a str, Option<u64>)>,
+    pub opened_as: Option<&'a str>,
+    pub epoch: u64,
+}
+
 /// A synchronous script's exact outgoing version, handed to the browser file table.
 #[cfg(target_arch = "wasm32")]
-pub struct BrowserScriptSave {
-    pub choice: u64,
-    pub epoch: u64,
+pub struct BrowserScriptSave<'a> {
+    pub destination: BrowserScriptDestination<'a>,
     pub revision: u64,
     pub project: Arc<Project>,
-    pub name: String,
-    pub stored: bool,
     pub bytes: Arc<[u8]>,
 }
 
@@ -399,6 +410,8 @@ impl Default for Session {
             saved_revision: 0,
             #[cfg(target_arch = "wasm32")]
             browser_project_entry: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_script_alias: None,
             #[cfg(target_arch = "wasm32")]
             browser_provisional_open: None,
             path: None,

@@ -203,7 +203,6 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
                 let _ = reject.call1(&JsValue::NULL, &JsValue::from_str(&error));
                 return;
             }
-            let choice = crate::project_save::begin_destination();
             let original = (session.path.as_deref() == Some(p.as_str())).then(|| crate::files::STORE.project_name(&p)).flatten();
             let delivered: std::sync::Arc<[u8]> = match session.browser_project_text(&p) {
                 Ok(text) => text.into_bytes().into(),
@@ -212,6 +211,7 @@ pub fn save_to_browser(path: Option<String>) -> js_sys::Promise {
                     return;
                 }
             };
+            let choice = crate::project_save::begin_destination();
             let epoch = session.script_ui.project_epoch;
             let revision = session.revision;
             let project = std::sync::Arc::clone(&session.project);
