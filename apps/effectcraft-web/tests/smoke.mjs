@@ -15,7 +15,7 @@
 // the disk cache; M13.30: GPU job workers (Render Queue frames and an analysis's input frames on
 // the worker's WebGPU device, in passes) and layer buffers in the disk cache. Prints a JSON
 // report; exits non-zero on failure.
-// `--headed` shows the browser.
+// `--headed` shows the browser. `--script-waiting-limit` runs only the real 512 MiB limit case.
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +28,8 @@ import { checkHeldIntake } from "./held-intake.mjs";
 import { checkScriptSaveOrder } from "./script-save-order.mjs";
 import { checkSnapshotRecovery } from "./snapshot-recovery.mjs";
 import { checkLatePickedReceipt, checkScriptPathsAndBacklog } from "./final-receipts.mjs";
-import { checkRefusedScriptDestination, checkScriptDestinations } from "./script-destinations.mjs";
+import { checkInPlaceScriptName, checkRefusedScriptDestination, checkScriptDestinations } from "./script-destinations.mjs";
+import { checkScriptWaitingLimit } from "./script-waiting-limit.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -146,7 +147,7 @@ async function waitDownload(pred, ms = 120000) {
 
 const report = { url, steps: {} };
 let failed = false;
-try {
+async function start() {
   await connect();
   await send("Page.enable");
   await send("Runtime.enable");
@@ -159,7 +160,9 @@ try {
   report.info = await js("effectcraft.info()");
   // Storage: OPFS where the browser writes it (Chrome does), else IndexedDB.
   check(["opfs", "indexeddb"].includes(report.info.storage?.backend), `storage backend ${JSON.stringify(report.info.storage)}`);
+}
 
+async function smoke() {
   // The demo comp in the viewer: wait for the first viewer frame (renderMs > 0).
   const ms = await until("effectcraft.inspect().then(i => i.renderMs > 0)", 120000, 500);
   await sleep(1500);
@@ -671,6 +674,7 @@ try {
   await js(`effectcraft.saveToBrowser()`);
   report.steps.scriptPathsAndBacklog = await checkScriptPathsAndBacklog(js);
   report.steps.scriptDestinations = await checkScriptDestinations(js);
+  report.steps.inPlaceScriptName = await checkInPlaceScriptName(js);
   report.steps.refusedScriptDestination = await checkRefusedScriptDestination(js);
   report.steps.snapshotRecovery = await checkSnapshotRecovery(js, async () => {
     await js(`window.recoveryTestOldDocument = true`);
@@ -685,6 +689,12 @@ try {
   await until(`location.href === ${JSON.stringify(memoryUrl.href)}`);
   await ready();
   report.steps.memoryScriptSave = await checkMemoryScriptSave(js);
+}
+
+try {
+  await start();
+  if (process.argv.includes("--script-waiting-limit")) report.steps.scriptWaitingLimit = await checkScriptWaitingLimit(js);
+  else await smoke();
 } catch (e) {
   failed = true;
   report.error = String(e?.stack || e);

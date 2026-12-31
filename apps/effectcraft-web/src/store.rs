@@ -207,9 +207,9 @@ impl Mirror {
             return None;
         }
         if let Some((current, _)) = current_script_path(request, &asked) {
-            // An in-place write advances the valid tickets below; it need not claim a new alias.
+            // Only an explicit name can move an existing alias off a different stored file.
             if reusing {
-                return None;
+                return (!request.stored && self.script_targets.contains_key(&asked)).then_some(asked);
             }
             if let Some(original) = request.opened_as {
                 // If another write retargeted the old name in the meantime, don't take it back.
@@ -911,6 +911,29 @@ mod tests {
         assert_ne!(fork.path, name);
         assert_ne!(fork.path, other.path);
         assert_eq!(store.file(name).as_deref(), Some([4].as_slice()));
+    }
+
+    #[test]
+    fn in_place_explicit_save_stops_the_name_from_opening_a_different_project() {
+        let store = Store::default();
+        let name = "/Linden.ecproj";
+        store.put_file(name, Arc::from([1]), true);
+        let (version, _) = store.project_entry(name).unwrap();
+        let b = store.stage_script_project(named(name), Arc::from([2]), 8).unwrap();
+        assert_ne!(b.path, name);
+        assert_eq!(store.script_project_target(name), Some((b.path.clone(), b.version)));
+
+        let reopened = BrowserScriptDestination { current: Some((name, Some(version))), epoch: 2, ..named(name) };
+        let literal = store.stage_script_project(BrowserScriptDestination { stored: true, ..reopened }, Arc::from([3]), 8).unwrap();
+        assert_eq!(literal.path, name);
+        assert_eq!(store.script_project_target(name), Some((b.path.clone(), b.version)), "a literal or plain save does not retarget the name");
+
+        let named = BrowserScriptDestination { current: Some((name, Some(literal.version))), ..reopened };
+        let saved = store.stage_script_project(named, Arc::from([4]), 8).unwrap();
+        assert_eq!(saved.path, name);
+        assert_eq!(store.script_project_target(name), Some((saved.path.clone(), saved.version)));
+        assert_eq!(store.file(&saved.path).as_deref(), Some([4].as_slice()));
+        assert_eq!(store.file(&b.path).as_deref(), Some([2].as_slice()));
     }
 
     #[test]

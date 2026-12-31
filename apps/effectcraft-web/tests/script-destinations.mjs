@@ -152,6 +152,65 @@ export async function checkScriptDestinations(js) {
   })()`);
 }
 
+// The path requested by B must follow A's later in-place save without changing B's file.
+export async function checkInPlaceScriptName(js) {
+  return js(`(async () => {
+    const run = (id, params = {}) => effectcraft.execute(id, params);
+    const assert = (ok, note) => { if (!ok) throw Error(note); };
+    const script = async code => {
+      const r = await run('script.run', {code});
+      assert(r.ok, 'script failed: ' + JSON.stringify(r));
+      return r.result;
+    };
+    const add = name => 'app.project.items.addComp(' + JSON.stringify(name) + ',20,20,1,1,24);';
+    const bytes = path => new TextDecoder().decode(effectcraft.readFile(path));
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (!this.download.startsWith('Linden name ')) click.call(this);
+    };
+    try {
+      const checked = [];
+      for (const mode of ['Script', 'Recent']) {
+        const name = '/Linden name ' + mode + '.ecproj';
+        await script('app.newProject();' + add('Linden A original'));
+        const seed = await effectcraft.saveToBrowser(name);
+        assert(seed.path === name, 'A did not start at the requested storage name');
+        const b = 'var a=app.project.file, f=new File(a.fsName); app.newProject();' + add('Linden B original') +
+          'app.project.save(f); var b=app.project.file.fsName;';
+        const rewrite = add('Linden A edited') + 'app.project.save(f); var wrote=app.project.file.fsName; app.open(f);' +
+          'var checked=[b,wrote,app.project.file.fsName,app.project.numItems];';
+        let pair, originalB;
+        if (mode === 'Script') {
+          const recordB = 'var bk=app.project.file; bk.open("r"); var before=bk.read(); bk.close();';
+          [pair, originalB] = await script(b + recordB + 'app.open(a);' + rewrite + '[checked,before];');
+        } else {
+          const bPath = await script(b + 'b;');
+          originalB = bytes(bPath);
+          await effectcraft.flush();
+          for (let i=0; i<200 && (await run('project.summary')).dirty; i++) await new Promise(r => setTimeout(r,25));
+          assert(!(await run('project.summary')).dirty, 'B did not settle before Open Recent');
+          await run('file.openRecent', {path:name});
+          assert((await run('project.summary')).path === name, 'Open Recent must open literal A, not the name of B');
+          pair = await script('var f=new File(' + JSON.stringify(name) + '),b=' + JSON.stringify(bPath) + ';' + rewrite + 'checked;');
+        }
+        const [bPath, written, reopened, count] = pair;
+        assert(bPath !== name && written === name, 'B must get a separate copy, and A must save in place');
+        assert(reopened === written && count === 2 && bytes(reopened).includes('Linden A edited'), mode + ': the same File reopened B instead of edited A');
+        const currentB = bytes(bPath);
+        assert(currentB.includes('Linden B original') && currentB === originalB, 'B must stay untouched');
+        const resultB = await script('app.open(new File(' + JSON.stringify(bPath) + ')); app.project.numItems;');
+        assert(resultB === 1, 'B must still open under its own stored name');
+        await effectcraft.flush();
+        await run('project.summary'); // drain the completed receipts before returning to smoke
+        checked.push({mode,written,reopened,unchanged:bPath});
+      }
+      return checked;
+    } finally {
+      HTMLAnchorElement.prototype.click = click;
+    }
+  })()`);
+}
+
 // A refused script Save must not outrank a picker Save As already writing the same project.
 export async function checkRefusedScriptDestination(js) {
   return js(`(async () => {
