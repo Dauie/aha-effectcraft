@@ -27,7 +27,7 @@ export async function checkScriptWaitingLimit(js) {
     const paths = Array.from({length:accepted}, (_, i) => `/Linden budget ${i + 1}.ecproj`);
     const refused = `/Linden budget ${accepted + 1}.ecproj`;
     const sentence = 'Earlier script saves are kept and are being written now; wait for them before saving again.';
-    if (staged.ok || staged.output?.length !== paths.length || paths.some((p, i) => p !== staged.output[i]) ||
+    if (staged.ok || staged.output !== paths.join('\n') ||
         !staged.message.includes(refused) || !staged.message.includes(sentence)) {
       throw Error('The script did not stop at the named limit refusal: ' + JSON.stringify(staged));
     }
