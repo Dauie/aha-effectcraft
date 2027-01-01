@@ -71,6 +71,27 @@ fn edited(h: &Harness<'_, EffectcraftApp>) -> (u64, String, usize, usize) {
 }
 
 #[test]
+fn raw_input_keeps_live_cut_and_viewer_click_batches_together() {
+    for cut in [true, false] {
+        let mut h = harness(app());
+        h.state_mut().show_panel(PanelKind::Composition);
+        h.run_steps(3);
+        let at = rect(&h, "viewer.comp").center();
+        let arrow = |pressed, modifiers| Event::Key { key: Key::ArrowRight, physical_key: Some(Key::ArrowRight), pressed, repeat: false, modifiers };
+        let click = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let events = if cut {
+            vec![Event::Text("x".into()), arrow(true, Modifiers::SHIFT), arrow(false, Modifiers::SHIFT), Event::Cut]
+        } else {
+            vec![Event::PointerMoved(at), click(true), click(false), arrow(true, Modifiers::NONE), arrow(false, Modifiers::NONE)]
+        };
+        let ctx = h.ctx.clone();
+        let mut raw = egui::RawInput { events: events.clone(), ..Default::default() };
+        eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
+        assert_eq!(raw.events, events, "the raw hook delivers the whole batch now and in order (cut={cut})");
+    }
+}
+
+#[test]
 fn type_tool_skips_hidden_and_unsoloed_text_layers() {
     for switch in ["video", "solo"] {
         let mut s = Session::default();
@@ -387,6 +408,62 @@ fn double_click_enters_editing_and_selects_words() {
     click(&mut h, r.center(), Modifiers::NONE);
     let doc = layer_doc(&h.state().session, LayerId(lid)).unwrap();
     assert_eq!(doc.justify, effectcraft_engine::keyframe::Justify::Right);
+}
+
+fn type_after_a_held_viewer_click(slow: bool) {
+    use effectcraft_ui_egui::state::Tool;
+
+    let mut h = harness(app());
+    h.state_mut().show_panel(PanelKind::Composition);
+    h.state_mut().ui.tool = Tool::Type;
+    h.run_steps(4);
+    let at = rect(&h, "viewer.comp").center();
+    let click = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(at), click(true)]);
+    h.run_steps(1);
+    h.run_steps(6);
+    h.input_mut().events.push(click(false));
+    h.run_steps(1);
+    if slow {
+        h.run_steps(4);
+    }
+    for (letter, key) in [("v", Key::V), ("e", Key::E), ("x", Key::X)] {
+        let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        h.input_mut().events.extend([Event::Text(letter.into()), event(true), event(false)]);
+        if slow {
+            h.run_steps(1);
+        }
+    }
+    h.run_steps(5);
+    let s = &h.state().session;
+    let comp = s.active_comp().expect("the Type click stayed in the active composition");
+    assert_eq!(comp.layers.len(), 1, "the click made one text layer");
+    let lid = comp.layers[0].id;
+    assert_eq!(layer_doc(s, lid).unwrap().text, "vex", "every first letter must reach Source Text");
+    assert_eq!(h.state().ui.tool, Tool::Type, "typing V in the editor cannot switch tools");
+
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().session.state.text_edit.is_none(), "Escape finishes editing the new layer");
+    assert_eq!(layer_doc(&h.state().session, lid).unwrap().text, "vex", "the committed Source Text retains the letters");
+    assert_eq!(h.state().ui.tool, Tool::Type);
+    h.input_mut().events.extend([
+        Event::Text("v".into()),
+        Event::Key { key: Key::V, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+        Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+    ]);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Selection, "V is the Selection Tool outside text editing");
+    assert_eq!(layer_doc(&h.state().session, lid).unwrap().text, "vex", "the tool shortcut does not edit the text");
+}
+
+#[test]
+fn browser_ordered_letters_after_a_held_viewer_type_click() {
+    type_after_a_held_viewer_click(false);
+}
+
+#[test]
+fn browser_ordered_viewer_type_slow_control() {
+    type_after_a_held_viewer_click(true);
 }
 
 #[test]
@@ -1309,8 +1386,8 @@ fn a_noncomposing_direct_commit_can_follow_a_pointer_caret_change() {
         Event::PointerButton { pos: point, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
         Event::Ime(egui::ImeEvent::Commit("Y".into())),
     ]);
-    // The press in one pass, the commit in the next.
-    h.run_steps(2);
+    // The press in one frame; the commit waits for the field that the press may open (`keystrokes`).
+    h.run_steps(5);
     assert_eq!((edited(&h).1.as_str(), edited(&h).2, edited(&h).3), ("aYbcd", 2, 2), "only an interrupted composition is rejected");
     assert_eq!(h.state().session.history.undo.len(), undo + 1);
     h.state_mut().session.execute("edit.undo", json!({})).unwrap();
@@ -1524,7 +1601,8 @@ fn old_commit_then_fence_then_outside_pointer_keeps_the_prefix_rejected() {
         Event::Text("BAD".into()),
         Event::Paste("BAD".into()),
     ]);
-    h.run_steps(1);
+    // Until the last of them has arrived: each comes in a frame of its own (`keystrokes`).
+    h.run_steps(8);
     assert_eq!(layer_doc(&h.state().session, LayerId(layer)).unwrap().text, "abcd", "F cannot admit its preceding old commit or the outside suffix");
     h.input_mut().events.push(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(1);

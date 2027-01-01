@@ -14,7 +14,7 @@ fn clipboard_text(s: &effectcraft_engine::Session) -> String {
     if let Some(text) = &st.keyframe_text {
         return text.clone();
     }
-    let n = |n: usize, one: &str, many: &str| format!("EffectCraft: {n} {}", if n == 1 { one } else { many });
+    let n = |n: usize, one: &str, many: &str| format!("Aha Parallax: {n} {}", if n == 1 { one } else { many });
     if st.clip_is_keys && !st.key_clipboard.is_empty() {
         n(st.key_clipboard.iter().map(|c| c.keys.len()).sum(), "keyframe", "keyframes")
     } else if !st.effect_clipboard.is_empty() {
@@ -24,7 +24,7 @@ fn clipboard_text(s: &effectcraft_engine::Session) -> String {
     } else if !st.mask_clipboard.is_empty() {
         n(st.mask_clipboard.len(), "mask", "masks")
     } else if st.link_clipboard.is_some() {
-        "EffectCraft: property links".into()
+        "Aha Parallax: property links".into()
     } else {
         n(st.clipboard.len(), "layer", "layers")
     }
@@ -58,7 +58,7 @@ pub(crate) fn run_engine(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str
     let before = home_mark(app);
     let mut r = app.session.execute(id, params).map_err(|e| e.to_string());
     if let Err(e) = &r {
-        app.ui.status = e.clone();
+        app.ui.status = crate::i18n::video_save_error(e).unwrap_or_else(|| e.clone());
     } else if COPY_COMMANDS.contains(&id) && app.session.state.text_edit.is_none() {
         ctx.copy_text(clipboard_text(&app.session));
     }
@@ -217,8 +217,8 @@ pub fn frontend(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, p: Valu
         "renderQueue.notify" => {
             // Render finished with Notify on: a toast, the dock/taskbar attention request, and the
             // host's system sound (the desktop app handles `renderQueue.notify`).
-            let msg = p.get("message").and_then(Value::as_str).unwrap_or("Render finished").to_string();
-            app.toast = Some((msg, now));
+            let msg = p.get("message").and_then(Value::as_str).unwrap_or("Render finished");
+            app.toast = Some((crate::i18n::video_save_error(msg).unwrap_or_else(|| msg.to_owned()), now));
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
             if let Some(f) = app.hooks.app_action.as_ref() {
                 f("renderQueue.notify");
@@ -739,20 +739,20 @@ pub(super) fn file_dialog(app: &mut EffectcraftApp, id: &str, params: &Value) ->
             f().map(Value::from)
         }
         Ask::Import(more) => {
-            let Some(f) = app.hooks.pick_files.as_ref() else { return Some(Err("no file dialog available (pass `paths`)".into())) };
-            picked_value(key, f(&importable(more)))
+            let Some(paths) = app.pick_files(&importable(more)) else { return Some(Err("no file dialog available (pass `paths`)".into())) };
+            picked_value(key, paths)
         }
         Ask::OpenProject => {
             let Some(f) = app.hooks.pick_open_project.as_ref() else { return Some(Err("no file dialog available (pass `path`)".into())) };
             f().map(|s| json!(s))
         }
         Ask::Open(exts) => {
-            let Some(f) = app.hooks.pick_files.as_ref() else { return Some(Err("no file dialog available (pass `path`)".into())) };
-            f(exts).first().map(|s| json!(s))
+            let Some(paths) = app.pick_files(exts) else { return Some(Err("no file dialog available (pass `path`)".into())) };
+            paths.first().map(|s| json!(s))
         }
         Ask::OpenFootage(more) => {
-            let Some(f) = app.hooks.pick_files.as_ref() else { return Some(Err("no file dialog available (pass `path`)".into())) };
-            f(&footage(more)).first().map(|s| json!(s))
+            let Some(paths) = app.pick_files(&footage(more)) else { return Some(Err("no file dialog available (pass `path`)".into())) };
+            paths.first().map(|s| json!(s))
         }
         Ask::Save(default) => {
             let Some(picked) = app.hooks.save_dialog(&default) else { return Some(Err("no file dialog available (pass `path`)".into())) };

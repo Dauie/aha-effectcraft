@@ -29,7 +29,10 @@ export function installCanvasShortcuts(canvas) {
 const DIR = "effectcraft";
 const DB = "effectcraft";
 const STORE = "entries";
-let backend = null;
+const PERSISTENCE_REQUESTED = "com.ahaos.studio.parallax.persistence-requested";
+let backend = memory();
+let preparedBackend = null;
+let persistenceRequested = false;
 
 // OPFS file names can't hold "/": keys are percent-encoded.
 const enc = (k) => encodeURIComponent(k);
@@ -125,25 +128,60 @@ function memory() {
   };
 }
 
-/// Open the store: OPFS, else IndexedDB, else memory (nothing persists). Resolves with the
-/// backend's name. `prefer` ("opfs" | "indexeddb" | "memory") forces one (tests).
+/// Prepare OPFS, else IndexedDB, else memory. Failure to *open* a backend can fall back;
+/// a failed read after opening cannot: the tab has not seen all the saved files. No writes
+/// reach the candidate until the app has installed the full mirror and the write hook.
 export async function storeOpen(prefer) {
+  storeUseMemory();
   const order = { opfs: [opfs, idb, memory], indexeddb: [idb, memory], memory: [memory] }[prefer] ?? [opfs, idb, memory];
   for (const make of order) {
-    try { backend = await make(); break; } catch (e) { console.info(`storage: ${make.name}: ${e.message ?? e}`); }
+    let candidate;
+    try { candidate = await make(); } catch (e) {
+      console.info(`storage: ${make.name}: ${e.message ?? e}`);
+      continue;
+    }
+    const entries = await candidate.loadAll();
+    preparedBackend = candidate;
+    return { name: candidate.name, entries };
   }
-  // Ask the browser not to evict the store under storage pressure (granted for installed apps).
-  try { if (navigator.storage?.persist) await navigator.storage.persist(); } catch {}
-  return backend.name;
+  throw new Error("Could not open browser storage");
 }
 
-/// Every stored entry: [{key, data: Uint8Array, modified}].
+/// Publish the fully read store after the app has installed its mirror and write hook.
+export function storeActivate() {
+  if (preparedBackend === null) return false;
+  backend = preparedBackend;
+  preparedBackend = null;
+  return true;
+}
+
+/// Abandon an unread or unusable candidate. An explicit flush can only reach volatile data.
+export function storeUseMemory() {
+  preparedBackend = null;
+  backend = memory();
+}
+
+/// Every entry of the active store: [{key, data: Uint8Array, modified}].
 export async function storeLoadAll() { return backend.loadAll(); }
 export async function storePut(key, data, modified) { return backend.put(key, data, modified); }
 export async function storeDelete(key) { return backend.del(key); }
 
+/// The first save or import may offer to keep the data. A browser can leave this prompt
+/// unanswered indefinitely; neither opening the editor nor saving/importing waits for it.
+export function storePersistAfterEdit() {
+  if (!backend || backend.name === "memory" || persistenceRequested || navigator.userActivation?.hasBeenActive === false) return;
+  // Clearing site data resets the offer. If storage is blocked, the in-page flag still works.
+  try { if (localStorage.getItem(PERSISTENCE_REQUESTED) === "1") return; } catch {}
+  void storePersist();
+}
+
 /// Ask the browser to keep the origin's storage under pressure; resolves with whether it is.
+/// The explicit Settings action stays available after this document's automatic request.
 export async function storePersist() {
+  persistenceRequested = true;
+  if (backend && backend.name !== "memory") {
+    try { localStorage.setItem(PERSISTENCE_REQUESTED, "1"); } catch {}
+  }
   try {
     if (navigator.storage?.persist) return await navigator.storage.persist();
   } catch {}
@@ -621,9 +659,9 @@ export function browseCanPickFolder() {
 }
 
 /// Ask for a folder; resolves with {name, entries: [{path, dir, size, modified}]}.
-export async function browsePickFolder() {
+export async function browsePickFolder(remember) {
   const handle = await self.showDirectoryPicker({ id: "effectcraft-media", mode: "read" });
-  return openFolder(handle, true);
+  return openFolder(handle, remember === true);
 }
 
 /// Folders opened on earlier visits: [{name, granted, entries?}] (entries when access is granted).
@@ -657,8 +695,9 @@ export async function browseReconnect(name) {
 }
 
 /// Forget a remembered folder.
-export async function browseForget(name) {
+export async function browseForget(name, remember) {
   folders.delete(name);
+  if (remember !== true) return;
   try {
     const db = await handlesDb();
     await write(db, "folders", (s) => s.delete(name));
@@ -713,7 +752,7 @@ export function showDeviceLost(message, kept) {
   title.textContent = "The graphics device was lost";
   const text = document.createElement("p");
   text.textContent =
-    "EffectCraft can't update the display any more. Your project is still open. " +
+    "Aha Parallax can't update the display any more. Your project is still open. " +
     (kept ? "Reload to continue: the project and its unsaved changes come back." : "This session isn't kept in browser storage: save the project before you reload.");
   const detail = document.createElement("small");
   detail.textContent = message;
@@ -722,25 +761,81 @@ export function showDeviceLost(message, kept) {
   save.onclick = () =>
     self.effectcraft
       .execute("file.save", {})
-      .catch(() => self.effectcraft.execute("file.saveAs", { path: "/Untitled Project.ecproj" }))
-      .catch((e) => (text.textContent = `Saving failed: ${e?.message || e}`));
+      .catch((e) => (text.textContent = String(e?.message || e)));
   const reload = document.createElement("button");
   reload.textContent = "Reload";
   reload.onclick = async () => {
     reload.disabled = true;
+    let timeout;
     try {
-      await self.effectcraft.flush();
+      if (kept) {
+        await Promise.race([
+          self.effectcraft.prepareReload(),
+          new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("the editor did not finish the backup")), 10000); }),
+        ]);
+      } else {
+        await self.effectcraft.flush();
+      }
     } catch (e) {
-      text.textContent = `Writing to browser storage failed (${e?.message || e}). Save the project, or reload anyway and lose the changes.`;
-      reload.textContent = "Reload Anyway";
+      text.textContent = `Writing to browser storage failed (${e?.message || e}). Save the project, or reload and accept the browser's warning.`;
+      reload.textContent = "Try Reload Again";
       reload.disabled = false;
-      reload.onclick = () => location.reload();
       return;
+    } finally {
+      clearTimeout(timeout);
     }
-    location.reload();
+    reloadPage(kept);
   };
   const buttons = document.createElement("div");
   buttons.append(save, reload);
   box.append(title, text, detail, buttons);
   document.body.append(box);
+}
+
+// ------------------------------------------------------------------ work that would be lost
+
+let unsaved = false;
+let leaving = false; // only for a reload that will now recover the work or was explicitly approved
+
+function reloadPage(approved) {
+  leaving = approved;
+  try {
+    location.reload();
+  } catch (error) {
+    leaving = false;
+    throw error;
+  }
+}
+
+/// Whether the browser asks before the page is closed or reloaded.
+export function holdLeave(on) {
+  unsaved = on;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", (e) => {
+    const approved = leaving;
+    leaving = false;
+    if (unsaved && !approved) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+}
+
+/// Resolves to whether this tab may keep its work in browser storage: true for the first tab, which
+/// holds the lock until it closes. After a reload the old page may need a moment to let go.
+export async function holdSession() {
+  try {
+    const locks = navigator.locks;
+    if (!locks) return false;
+    return await new Promise((resolve) => {
+      locks.request("aha-parallax-session", { mode: "exclusive", signal: AbortSignal.timeout(1500) }, (lock) => {
+        resolve(lock != null);
+        if (lock != null) return new Promise(() => {});
+      }).catch(() => resolve(false));
+    });
+  } catch {
+    return false;
+  }
 }

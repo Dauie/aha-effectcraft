@@ -1,26 +1,5 @@
-//! Community and project links (shown in Help ▸, the About dialog, the start screen and the
-//! header's Discord button).
+//! Addresses the app can open. This edition has no community pages of its own and opens none of the
+//! original project's; the About dialog names the original and links its source as a credit.
 
-pub const APP_NAME: &str = "EffectCraft";
-pub const DISCORD: &str = "https://discord.gg/artcraft";
-pub const WEBSITE: &str = "https://getartcraft.com";
-pub const APP_PAGE: &str = "https://getartcraft.com/apps/effectcraft";
-pub const GITHUB: &str = "https://github.com/storytold/effectcraft";
-pub const ISSUES: &str = "https://github.com/storytold/effectcraft/issues";
-
-/// Sibling apps of the ArtCraft family: (name, what it is, GitHub repo, app page).
-pub const SIBLINGS: &[(&str, &str)] = &[
-    ("PhotoCraft", "photocraft"),
-    ("VectorCraft", "vectorcraft"),
-    ("FilmCraft", "filmcraft"),
-    ("LightCraft", "lightcraft"),
-    ("PdfCraft", "pdfcraft"),
-    ("DesignCraft", "designcraft"),
-];
-
-pub fn github_of(slug: &str) -> String {
-    format!("https://github.com/storytold/{slug}")
-}
-pub fn page_of(slug: &str) -> String {
-    format!("https://getartcraft.com/apps/{slug}")
-}
+/// The project this edition is made from.
+pub const ORIGINAL_SOURCE: &str = "https://github.com/storytold/effectcraft";

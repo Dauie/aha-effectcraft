@@ -457,7 +457,7 @@ fn shift_copy_offset(p: &mut effectcraft_project::Property, cx: &mut Cx<'_, '_>)
     if p.expr.is_some() {
         cx.col.lose(
             LossCategory::ShapeLayers,
-            format!("{}: the expression on Offset Paths' Copy Offset gives After Effects' value (EffectCraft's is 1 less), kept unchanged", cx.what),
+            format!("{}: the expression on Offset Paths' Copy Offset gives After Effects' value (Aha Parallax's is 1 less), kept unchanged", cx.what),
         );
     }
 }

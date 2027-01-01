@@ -46,7 +46,7 @@ fn builtin_menu_labels_do_not_reintroduce_vendor_feature_names() {
 fn top_level_order_matches_after_effects() {
     let mac: Vec<String> =
         parse(TREE, true).unwrap().iter().filter_map(|n| if let MenuNode::Submenu { label, .. } = n { Some(label.clone()) } else { None }).collect();
-    assert_eq!(mac, ["EffectCraft", "File", "Edit", "Composition", "Layer", "Effect", "Animation", "View", "Window", "Help"]);
+    assert_eq!(mac, ["Aha Parallax", "File", "Edit", "Composition", "Layer", "Effect", "Animation", "View", "Window", "Help"]);
     let other: Vec<String> =
         parse(TREE, false).unwrap().iter().filter_map(|n| if let MenuNode::Submenu { label, .. } = n { Some(label.clone()) } else { None }).collect();
     assert_eq!(other, ["File", "Edit", "Composition", "Layer", "Effect", "Animation", "View", "Window", "Help"]);
@@ -88,6 +88,20 @@ fn command_menu_paths_and_labels_agree_with_the_tree() {
                 assert_eq!(e.label, spec.label, "label of `{}`", spec.id);
             }
         }
+    }
+}
+
+#[test]
+fn help_restores_reference_rows_but_not_the_general_help_shortcut() {
+    for mac in [true, false] {
+        let entries = platform_entries(mac);
+        let help: Vec<_> = entries.iter().filter(|(_, entry)| entry.command == "help.docs").collect();
+        assert!(help.iter().all(|(path, _)| path.iter().map(String::as_str).eq(["Help"])));
+        assert_eq!(
+            help.iter().map(|(_, entry)| (entry.label.as_str(), entry.params["page"].as_str())).collect::<Vec<_>>(),
+            [("Scripting Help...", Some("scripting")), ("Expression Reference...", Some("expressions")), ("Effect Reference...", Some("effects"))]
+        );
+        assert!(crate::commands::find("help.docs").is_some_and(|spec| spec.shortcut.is_none()));
     }
 }
 

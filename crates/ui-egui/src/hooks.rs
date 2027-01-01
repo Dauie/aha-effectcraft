@@ -52,8 +52,33 @@ pub struct Hooks {
     /// the Linux desktop portal); without it, what egui reports.
     pub system_theme: Option<SystemThemeFn>,
     pub pick_files: Option<Box<dyn Fn(&[&str]) -> Vec<String>>>,
+    /// A browser read starts at this project, not the project present when the bytes arrive.
+    #[cfg(target_arch = "wasm32")]
+    pub browser_pick_files: Option<fn(u64, &[&str])>,
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     pub pick_open_project: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Starts a specific menu Open picker, with one-shot consent when Don't Save was pressed.
+    #[cfg(target_arch = "wasm32")]
+    pub browser_open_project: Option<fn(&mut crate::EffectcraftApp, Option<crate::panels::unsaved::OpenVersion>, bool)>,
+    /// A picked or dropped project held until the unsaved-changes prompt accepts Open.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) dropped_project: Option<(u64, Box<dyn FnOnce(&mut crate::EffectcraftApp, bool)>)>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_project_save: Option<fn(&mut crate::EffectcraftApp, &str, Option<&str>) -> Result<(), String>>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_project_save_pending: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_storage_save_pending: bool,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_close_after_save: Option<u64>,
+    #[cfg(target_arch = "wasm32")]
+    pub after_browser_project_save: Option<Box<dyn FnOnce(&mut crate::EffectcraftApp)>>,
+    /// Filename for a subsequent Ctrl+S, kept verbatim for the queue's handle lookup.
+    #[cfg(target_arch = "wasm32")]
+    pub browser_project_save_name: Option<(u64, String)>,
+    /// Browser-storage copy belonging to that picked file and document, with its live store receipt.
+    #[cfg(target_arch = "wasm32")]
+    pub browser_project_save_mirror: Option<(String, u64)>,
     /// Opens the audio output for preview playback (the desktop app uses cpal).
     pub audio_device: Option<audio::AudioDeviceFactory>,
     /// Lists audio output devices (Settings ▸ Audio).
@@ -86,6 +111,17 @@ pub struct Hooks {
     /// it to look at the interface while the compositor is still being prepared, or make it
     /// panic to check that a failing build never reaches the UI thread.
     pub before_gpu_build: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl EffectcraftApp {
+    pub(crate) fn pick_files(&self, exts: &[&str]) -> Option<Vec<String>> {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(pick) = self.hooks.browser_pick_files {
+            pick(self.session.script_ui.project_epoch, exts);
+            return Some(Vec::new());
+        }
+        self.hooks.pick_files.as_ref().map(|pick| pick(exts))
+    }
 }
 
 impl Hooks {

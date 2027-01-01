@@ -1,5 +1,12 @@
 use super::{EngineError, Event, Result, Session, Value, commands, guard};
 
+fn check_browser_command(id: &str) -> Result<()> {
+    if cfg!(target_arch = "wasm32") && crate::menus::unavailable_in_browser(id) {
+        return Err(EngineError::Other(crate::menus::BROWSER_UNAVAILABLE.into()));
+    }
+    Ok(())
+}
+
 impl Session {
     pub fn new() -> Session {
         Session::default()
@@ -8,6 +15,7 @@ impl Session {
     /// Run a command by id. With a [`Session::command_gate`], the gate checks it first; the
     /// commands it runs in turn are part of it and aren't checked again.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
+        check_browser_command(id)?;
         if let Some(gate) = self.command_gate.take() {
             let r = gate(self, id, &params).map_err(EngineError::Other).and_then(|()| self.execute(id, params));
             self.command_gate = Some(gate);
@@ -54,6 +62,7 @@ impl Session {
     /// [`Session::execute`] for agents and scripts (MCP, CLI, control channel): unknown top-level
     /// parameters are rejected with the accepted keys instead of being silently ignored.
     pub fn execute_checked(&mut self, id: &str, params: Value) -> Result<Value> {
+        check_browser_command(id)?;
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         commands::check_params(spec, &params)?;
         self.execute(id, params)
@@ -64,6 +73,10 @@ impl Session {
     /// it may not change the settings that limit scripts (Settings ▸ Scripting & Expressions ▸
     /// Application Scripting), which only the user can, from the UI, CLI or control channel.
     pub fn execute_for_script(&mut self, id: &str, params: Value) -> Result<Value> {
+        #[cfg(target_arch = "wasm32")]
+        if id == "file.newProject" && params["saveUnnamed"].as_bool() == Some(true) && self.is_dirty() {
+            self.execute_for_script("file.save", serde_json::json!({}))?;
+        }
         self.script_calls.0 = self.script_calls.0.saturating_add(1);
         let r = self.execute(id, params);
         self.script_calls.0 = self.script_calls.0.saturating_sub(1);

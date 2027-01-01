@@ -223,7 +223,29 @@ pub fn waits_on_dialog(result: &Value) -> bool {
 
 /// Execute a UI or engine command by id.
 pub fn invoke(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    if cfg!(target_arch = "wasm32") && effectcraft_engine::menus::unavailable_in_browser(id) {
+        return Err(crate::i18n::tr(effectcraft_engine::menus::BROWSER_UNAVAILABLE).to_string());
+    }
     crate::control::check_script_render(app, id)?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        if id == "file.closeProject" {
+            app.session.check_gate(id, &params)?;
+            if app.hooks.browser_project_save_pending {
+                app.hooks.browser_close_after_save = Some(app.session.script_ui.project_epoch);
+                return Ok(json!({"waitingForSave": true}));
+            }
+        }
+        crate::panels::unsaved::check_pending_write(app, id)?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if matches!(id, "file.save" | "file.saveAs" | "file.incrementAndSave")
+        && let Some(save) = app.hooks.browser_project_save
+    {
+        app.session.check_gate(id, &params)?;
+        save(app, id, params.get("path").and_then(Value::as_str))?;
+        return Ok(json!({"dialog": id}));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if id == crate::agents::SETTINGS_COMMAND {
         return agent_settings(app, &params);
@@ -353,6 +375,15 @@ pub fn invoke(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, params: V
     // Closing a modified project asks to save it first; the command runs once answered.
     if crate::panels::unsaved::guard(app, id, &params) {
         return Ok(json!({"dialog": "unsavedChanges"}));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if id == "file.open"
+        && params.get("path").is_none()
+        && let Some(open) = app.hooks.browser_open_project
+    {
+        app.session.check_gate(id, &params)?;
+        open(app, None, false);
+        return Ok(json!({"dialog": "file.open"}));
     }
     // Deleting Project items that compositions use asks first, as in After Effects.
     if crate::panels::delete_items::guard(app, id, &params) {

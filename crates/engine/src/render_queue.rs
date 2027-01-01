@@ -106,6 +106,10 @@ pub struct ExportResult {
     pub timing: Option<RenderTiming>,
 }
 
+/// A preview's report and the files to download together (a sequence can contain many).
+#[cfg(target_arch = "wasm32")]
+pub type PreviewFiles = (ExportResult, Vec<(String, Vec<u8>)>);
+
 /// Encodes render queue items (implemented by the export layer).
 pub trait Exporter: Send + Sync {
     /// Formats this build can write.
@@ -120,6 +124,11 @@ pub trait Exporter: Send + Sync {
     /// a cancelled export removes the files it opened for that output and returns `Err("cancelled")`.
     /// Completed earlier queue items and unrelated files must be preserved.
     fn export(&self, job: &ExportJob, progress: &mut dyn FnMut(u64, u64) -> bool) -> Result<ExportResult, String>;
+    /// Encode a browser preview without writing to the regular render sink.
+    #[cfg(target_arch = "wasm32")]
+    fn preview_files(&self, _job: &ExportJob) -> Result<PreviewFiles, String> {
+        Err("Browser preview downloads are not available from this exporter".into())
+    }
     /// [`Exporter::export`] as a future: renders whose GPU readbacks are deferred (a browser
     /// job worker's WebGPU device) await the device between a frame's passes. The default runs
     /// the blocking export.
@@ -133,6 +142,8 @@ pub type LocalFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output =
 
 /// The error string an [`Exporter`] returns when cancelled.
 pub const CANCELLED: &str = "cancelled";
+/// Start of a browser movie export error; followed by the reason in plain language.
+pub const BROWSER_VIDEO_SAVE_FAILED: &str = "The video could not be saved.";
 
 /// Live progress of a render job (serde for agents / the control channel).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -279,19 +290,43 @@ impl JobShared {
     }
 }
 
+/// The outcome across all polls of a single Render command, including start refusals.
+#[derive(Default)]
+struct RunOutcome {
+    rendered: usize,
+    failed: usize,
+    first_failure: Option<String>,
+    stopped: bool,
+}
+
+impl RunOutcome {
+    fn record(&mut self, status: &RenderStatus) {
+        match status {
+            RenderStatus::Done => self.rendered += 1,
+            RenderStatus::Failed(reason) => {
+                self.failed += 1;
+                self.first_failure.get_or_insert_with(|| reason.clone());
+            }
+            RenderStatus::UserStopped => self.stopped = true,
+            _ => {}
+        }
+    }
+}
+
 /// A running (or finished, not yet polled) render job.
 pub struct RenderJob {
     pub shared: Arc<JobShared>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// Rendering in a worker ([`crate::offload`]).
     pub remote: Option<crate::offload::RemoteRender>,
+    outcome: RunOutcome,
 }
 
 impl RenderJob {
     /// A job record with no local thread or worker, sharing `shared`: lets a host (or a test
     /// built without an exporter) hold an active job without rendering.
     pub fn detached(shared: Arc<JobShared>) -> Self {
-        Self { shared, thread: None, remote: None }
+        Self { shared, thread: None, remote: None, outcome: RunOutcome::default() }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -722,10 +757,16 @@ impl Session {
         }
         items.retain(|modules| modules.first().is_none_or(|(it, _)| !refused.iter().any(|r| r.item == it.id)));
         problems.extend(refused.iter().map(|r| (r.item, RenderStatus::Failed(r.reason.clone()))));
+        let mut outcome = RunOutcome::default();
         if !problems.is_empty() {
             let p = Arc::make_mut(&mut self.project);
             for (id, st) in problems {
+                outcome.record(&st);
                 if let Some(i) = p.render_queue.iter_mut().find(|i| i.id == id) {
+                    if cfg!(target_arch = "wasm32") && i.output.format.is_movie() && matches!(st, RenderStatus::Failed(_)) {
+                        // This attempt produced nothing; keep the previous file, not its receipt.
+                        i.last_output = None;
+                    }
                     i.status = st;
                 }
             }
@@ -757,10 +798,13 @@ impl Session {
                 files: crate::offload::footage_files(&self.project),
                 job: crate::offload::WorkerJob::Render { items },
             };
-            off.start(req, inbox.clone())?;
+            if let Err(error) = off.start(req, inbox.clone()) {
+                inbox.push(crate::offload::WorkerReply::Failed { error });
+                inbox.push(crate::offload::WorkerReply::Done);
+            }
             let shared = Arc::new(JobShared::default());
             lock(&shared.state).items_total = ids.len();
-            self.render_job = Some(RenderJob { shared, thread: None, remote: Some(crate::offload::RemoteRender { id, inbox, ids: ids.clone() }) });
+            self.render_job = Some(RenderJob { shared, thread: None, remote: Some(crate::offload::RemoteRender::new(id, inbox, ids.clone())), outcome });
             self.poll_render();
             return Ok(ids);
         }
@@ -779,7 +823,7 @@ impl Session {
         let shared = Arc::new(JobShared::default());
         if wait {
             effectcraft_render::passes::block_on(run_work(work, &shared, &mut |_| {}));
-            self.render_job = Some(RenderJob { shared, thread: None, remote: None });
+            self.render_job = Some(RenderJob { shared, thread: None, remote: None, outcome });
         } else {
             let sh = shared.clone();
             let thread = std::thread::Builder::new()
@@ -807,7 +851,7 @@ impl Session {
                     }
                 })
                 .map_err(|e| e.to_string())?;
-            self.render_job = Some(RenderJob { shared, thread: Some(thread), remote: None });
+            self.render_job = Some(RenderJob { shared, thread: Some(thread), remote: None, outcome });
         }
         self.poll_render();
         Ok(ids)
@@ -824,23 +868,9 @@ impl Session {
                         off.cancel(r.id);
                     }
                     self.drain_remote_render();
-                    let Some(j) = self.render_job.as_ref() else { return true };
-                    let Some(r) = j.remote.as_ref() else { return true };
-                    let finished: Vec<u64> =
-                        lock(&j.shared.updates).iter().filter_map(|u| if let ItemUpdate::Finished { id, .. } = u { Some(*id) } else { None }).collect();
-                    for id in &r.ids {
-                        let done = finished.contains(id)
-                            || self.project.render_queue.iter().any(|i| i.id == *id && matches!(i.status, RenderStatus::Done | RenderStatus::Failed(_)));
-                        if !done {
-                            lock(&j.shared.updates).push(ItemUpdate::Finished {
-                                id: *id,
-                                status: RenderStatus::UserStopped,
-                                seconds: 0.0,
-                                output: None,
-                                timing: None,
-                            });
-                        }
-                    }
+                    let Some(j) = self.render_job.as_mut() else { return true };
+                    let Some(r) = j.remote.as_mut() else { return true };
+                    r.finish_unanswered(&mut lock(&j.shared.updates), RenderStatus::UserStopped);
                     lock(&j.shared.state).finished = true;
                 }
                 true
@@ -853,7 +883,7 @@ impl Session {
     /// anything changed. Frontends call this every frame while rendering.
     pub fn poll_render(&mut self) -> bool {
         self.drain_remote_render();
-        let Some(job) = &self.render_job else { return false };
+        let Some(job) = &mut self.render_job else { return false };
         // Observe completion before draining updates so a worker finishing between the two
         // reads cannot leave its final item statuses behind when this job is removed.
         let finished = job.is_finished();
@@ -874,6 +904,7 @@ impl Session {
                         }
                     }
                     ItemUpdate::Finished { id, status, seconds, output, timing } => {
+                        job.outcome.record(status);
                         self.last_render_item = u.outcome();
                         if let Some(i) = p.render_queue.iter_mut().find(|i| i.id == *id) {
                             i.status = status.clone();
@@ -882,7 +913,8 @@ impl Session {
                                 i.render = false;
                             }
                             i.render_time = Some(*seconds);
-                            if output.is_some() {
+                            if output.is_some() || (cfg!(target_arch = "wasm32") && i.output.format.is_movie()) {
+                                // A failed or stopped web render must not show an earlier movie as this result.
                                 i.last_output = output.clone();
                             }
                             i.last_timing = timing.clone();
@@ -903,17 +935,16 @@ impl Session {
                 let _ = t.join();
             }
             let st = job.shared.snapshot();
-            let failures: Vec<&str> = updates
-                .iter()
-                .filter_map(|u| if let ItemUpdate::Finished { status: RenderStatus::Failed(e), .. } = u { Some(e.as_str()) } else { None })
-                .collect();
-            let failed = failures.len();
-            let stopped = updates.iter().any(|u| matches!(u, ItemUpdate::Finished { status: RenderStatus::UserStopped, .. }));
+            let RunOutcome { rendered, failed, first_failure, stopped } = job.outcome;
             // The reason is otherwise only in the Status column's tooltip (#568).
-            let msg = if let [only] = failures.as_slice() {
-                format!("Render finished with 1 failed item(s): {only}")
-            } else if let Some(first) = failures.first() {
-                format!("Render finished with {failed} failed item(s), first: {first}")
+            let msg = if let Some(first) = first_failure {
+                let stop_note = if stopped { "; render stopped" } else { "" };
+                let counts = format!("Rendered {rendered} item(s); {failed} failed{stop_note}");
+                if cfg!(target_arch = "wasm32") && failed == 1 && first.starts_with(BROWSER_VIDEO_SAVE_FAILED) {
+                    format!("{first} {counts}.")
+                } else {
+                    format!("{counts}: {first}")
+                }
             } else if stopped {
                 "Render stopped".to_string()
             } else {
@@ -947,6 +978,10 @@ impl Session {
         if item.post_render.is_none() {
             return Ok(None);
         }
+        #[cfg(target_arch = "wasm32")]
+        let actual = self.services.post_render_source(path, OutputFormat::from_path(path).is_some_and(OutputFormat::is_sequence))?;
+        #[cfg(target_arch = "wasm32")]
+        let path = actual.as_str();
         // A rendered image sequence's first file brings the sequence.
         let footage = self.probe_footage(path)?;
         if item.post_render == PostRenderAction::SetProxy {

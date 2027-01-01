@@ -247,15 +247,47 @@ pub fn top_level() -> Vec<&'static str> {
         .collect()
 }
 
+pub const BROWSER_UNAVAILABLE: &str = "Aha Parallax can't do this in the browser.";
+
+/// Commands that require an OS window, a local directory, or a desktop file manager.
+pub fn unavailable_in_browser(id: &str) -> bool {
+    matches!(
+        id,
+        "app.quit"
+            | "file.collectFiles"
+            | "file.watchFolder"
+            | "file.watchFolder.poll"
+            | "file.revealInFinder"
+            | "layer.revealInFinder"
+            | "help.revealLogFile"
+            | "effects.copyPresetsFolderPath"
+    )
+}
+
+fn remove_browser_unavailable(nodes: &mut Vec<MenuNode>) {
+    nodes.retain_mut(|node| match node {
+        MenuNode::Item(entry) => !unavailable_in_browser(&entry.command),
+        MenuNode::Submenu { children, .. } => {
+            remove_browser_unavailable(children);
+            !children.is_empty()
+        }
+        _ => true,
+    });
+}
+
 /// The menu bar for this platform.
 pub fn menu_bar() -> &'static [MenuNode] {
     static BAR: OnceLock<Vec<MenuNode>> = OnceLock::new();
     BAR.get_or_init(|| {
         // The tree is a constant (a test parses it on every platform); never panic over it.
-        parse(TREE, cfg!(target_os = "macos")).unwrap_or_else(|e| {
+        let mut bar = parse(TREE, cfg!(target_os = "macos")).unwrap_or_else(|e| {
             log::error!("menu tree: {e}");
             Vec::new()
-        })
+        });
+        if cfg!(target_arch = "wasm32") {
+            remove_browser_unavailable(&mut bar);
+        }
+        bar
     })
 }
 
@@ -532,8 +564,8 @@ fn effect_categories() -> Vec<MenuNode> {
 
 /// The After Effects menu layout. Labels use "..." like AE's macOS menus.
 pub const TREE: &str = r#"
-[mac] EffectCraft
-  About EffectCraft... | app.about
+[mac] Aha Parallax
+  About Aha Parallax... | app.about
   ---
   Settings...
     General... | app.settings {"page":"general"} | Cmd+Alt+;
@@ -554,11 +586,11 @@ pub const TREE: &str = r#"
     3D... | app.settings {"page":"3d"}
     Scripting & Expressions... | app.settings {"page":"scripting"}
   ---
-  Hide EffectCraft | app.hide
+  Hide Aha Parallax | app.hide
   Hide Others | app.hideOthers
   Show All | app.showAll
   ---
-  Quit EffectCraft | app.quit
+  Quit Aha Parallax | app.quit
 File
   New
     New Project | file.newProject
@@ -585,7 +617,7 @@ File
     File... | file.import
     Multiple Files... | file.importMultiple
     Adobe After Effects Project... | file.importAep
-    EffectCraft Project... | file.importProject
+    Aha Parallax Project... | file.importProject
     Timeline Interchange File... | file.importTimeline
     Vanishing Point (.vpe)... | file.importVanishingPoint
     Placeholder... | file.importPlaceholder
@@ -1302,7 +1334,6 @@ Window
   VR Comp Editor | window.panel {"panel":"vrCompEditor"}
   @dynamic:scriptPanels
 Help
-  EffectCraft Help... | help.docs {"page":"help"} | F1
   Scripting Help... | help.docs {"page":"scripting"}
   Expression Reference... | help.docs {"page":"expressions"}
   Effect Reference... | help.docs {"page":"effects"}
@@ -1310,21 +1341,14 @@ Help
   Keyboard Shortcuts... | app.keyboardShortcuts
   ---
   In-App Tutorials... | help.inAppTutorials
-  Online Tutorials... | help.onlineTutorials
   ---
   System Compatibility Report... | help.systemReport
   Enable Logging | help.enableLogging
   Reveal Logging File | help.revealLogFile
   ---
-  Join the ArtCraft Discord... | help.discord
-  Provide Feedback... | help.reportIssue
-  ---
-  ArtCraft Website | help.website
-  EffectCraft Home Page | help.appPage
-  EffectCraft on GitHub | help.github
   Open Demo Project | file.openDemoProject
   [!mac] ---
-  [!mac] About EffectCraft... | app.about
+  [!mac] About Aha Parallax... | app.about
 "#;
 
 #[cfg(test)]

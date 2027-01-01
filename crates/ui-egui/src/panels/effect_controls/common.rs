@@ -131,7 +131,6 @@ pub fn reveal_applied(app: &mut EffectcraftApp, params: &serde_json::Value) {
 /// file dialog for their first empty file parameter and set the file on each; cancelling
 /// leaves the effect without one. Does nothing without a file dialog (tests, agents).
 pub fn choose_files_after_apply(app: &mut EffectcraftApp, applied: &serde_json::Value) {
-    let Some(pick) = app.hooks.pick_files.as_ref() else { return };
     let Some(comp) = app.session.active_comp() else { return };
     let uids: Vec<u64> = applied.get("effects").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_u64()).collect()).unwrap_or_default();
     let mut targets = vec![];
@@ -158,7 +157,7 @@ pub fn choose_files_after_apply(app: &mut EffectcraftApp, applied: &serde_json::
         return;
     }
     let exts: Vec<&str> = filters.iter().map(String::as_str).collect();
-    let Some(path) = pick(&exts).into_iter().next() else { return };
+    let Some(path) = app.pick_files(&exts).and_then(|paths| paths.into_iter().next()) else { return };
     for (layer, prop) in targets {
         if let Err(e) = app.session.execute("prop.set", json!({"layer": layer, "prop": prop, "value": path})) {
             app.ui.status = e.to_string();

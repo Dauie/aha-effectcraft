@@ -39,8 +39,30 @@ fn demo(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"comp": s.state.active_comp.map(|c| c.0)}))
 }
 
+fn open_command(s: &mut Session, p: &Value) -> Result<Value> {
+    #[cfg(target_arch = "wasm32")]
+    if s.running_for_script() {
+        let asked = str_p(p, "path").ok_or_else(|| bad("file.open", "missing `path`"))?;
+        let stored = b_p(p, "storedProject").unwrap_or(false);
+        let (path, ticket) = s.services.browser_script_project_path(asked, stored);
+        let result = open_path(s, &path)?;
+        s.browser_script_alias = (!stored).then(|| s.services.browser_script_project_path(asked, true).0);
+        if ticket.is_some() && ticket != s.browser_project_entry {
+            // A stale alias can read that table file but cannot claim someone else's write.
+            s.browser_project_entry = None;
+            s.browser_provisional_open = None;
+        }
+        return Ok(result);
+    }
+    open(s, p)
+}
+
 pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("file.open", "missing `path`"))?;
+    open_path(s, path)
+}
+
+fn open_path(s: &mut Session, path: &str) -> Result<Value> {
     // Read the bytes and their stamp as one observation. If another process writes the project
     // while we read, retry instead of recording that later stamp as the identity of the bytes
     // we loaded — otherwise the watcher would miss the external edit.
@@ -63,7 +85,7 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
     // XML copies (File ▸ Save a Copy As XML…) open like the JSON project.
     let text = if crate::xml_project::is_xml(&text) { crate::xml_project::from_xml(&text).map_err(EngineError::Other)? } else { text };
     let (mut proj, repaired) =
-        Project::from_json_repaired(&text).map_err(|e| EngineError::Other(format!("{path} is not a project EffectCraft can open: {e}")))?;
+        Project::from_json_repaired(&text).map_err(|e| EngineError::Other(format!("{path} is not a project Aha Parallax can open: {e}")))?;
     // Footage saved with a relative path (imported by the CLI or an agent as `clip.mp4`, or
     // written by hand) is found next to the project file, as After Effects looks for footage
     // relative to the project (#652).
@@ -73,13 +95,15 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
     s.project_stamp = stamp;
     s.stored_paths.add(&s.project, Some(path));
     s.restore_view(&effectcraft_project::saved_view(&text));
+    #[cfg(target_arch = "wasm32")]
+    s.browser_project_opened(path);
     s.note_project_path(path);
     // Values past the limits (a corrupt or hostile file) were brought within them (#788).
     if !repaired.is_empty() {
         let more = repaired.len().saturating_sub(3);
         let shown = repaired.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        s.toast(format!("This project had values outside EffectCraft's limits, corrected when it opened: {shown}{more}."));
+        s.toast(format!("This project had values outside Aha Parallax's limits, corrected when it opened: {shown}{more}."));
     }
     if let Some((_, first, why)) = refused.first() {
         let n = refused.len();
@@ -89,7 +113,7 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let saved_by = effectcraft_project::saved_by(&text);
     if let Some(v) = saved_by.as_deref().filter(|v| effectcraft_project::is_newer_version(v, effectcraft_project::APP_VERSION)) {
         s.toast(format!(
-            "This project was saved by EffectCraft {v}, newer than this version ({}). Settings this version doesn't know are lost if you save it.",
+            "This project was saved by Aha Parallax {v}, newer than this version ({}). Settings this version doesn't know are lost if you save it.",
             effectcraft_project::APP_VERSION
         ));
     }
@@ -110,7 +134,91 @@ pub(crate) fn file_text(s: &Session, path: &str) -> Result<String> {
     if crate::xml_project::is_xml_path(path) { crate::xml_project::to_xml(&json).map_err(EngineError::Other) } else { Ok(json) }
 }
 
-fn save_to(s: &mut Session, path: &str) -> Result<Value> {
+#[cfg(target_arch = "wasm32")]
+impl Session {
+    /// Serialize without claiming a save or changing the session's path.
+    pub fn browser_project_text(&self, path: &str) -> Result<String> {
+        file_text(self, path)
+    }
+
+    /// An unconfirmed script copy can be opened, but it is not a saved baseline.
+    pub fn browser_project_opened(&mut self, path: &str) {
+        if let Some((version, provisional)) = self.services.browser_project_entry(path) {
+            self.browser_project_entry = Some(version);
+            if provisional {
+                self.mark_unsaved();
+                self.browser_provisional_open = Some((version, self.revision));
+            }
+        }
+    }
+
+    /// The browser file queue confirmed this exact project version.
+    pub fn browser_file_written(&mut self, path: String, revision: u64, project: std::sync::Arc<Project>) {
+        self.project_stamp = self.services.stamp(&path);
+        self.project_stamp_unverified = self.project_stamp.is_none();
+        self.note_project_path(&path);
+        self.browser_project_entry = self.services.browser_project_entry(&path).map(|(version, _)| version);
+        self.browser_provisional_open = None;
+        if self.path.as_ref() != Some(&path) {
+            self.browser_script_alias = None;
+        }
+        self.path = Some(path);
+        self.saved_project = project;
+        self.saved_revision = revision;
+    }
+}
+
+/// A script can open its exact table copy immediately. Only the asynchronous receipt may
+/// make the version clean; neither staging in memory nor offering a download does that.
+#[cfg(target_arch = "wasm32")]
+fn save_to(s: &mut Session, path: &str, stored: bool, invented: bool) -> Result<Value> {
+    let refusal = |error: &dyn std::fmt::Display| EngineError::Other(format!("Could not save {path}: {error}"));
+    let (asked, _) = s.services.browser_script_project_path(path, true);
+    let current = s.path.as_deref().map(|path| (path, s.browser_project_entry));
+    let same_path = current.is_some_and(|(path, _)| s.services.browser_script_project_path(path, true).0 == asked);
+    let opened_as = if same_path { s.browser_script_alias.as_deref() } else { None };
+    let destination = crate::BrowserScriptDestination { asked: &asked, invented, stored, current, opened_as, epoch: s.script_ui.project_epoch };
+    let staged = (|| {
+        s.services.begin_script_project_save(destination)?;
+        let bytes = file_text(s, &asked).map_err(|error| std::io::Error::other(error.to_string()))?.into_bytes();
+        let len = bytes.len();
+        let (path, version) = s.services.stage_script_project(crate::BrowserScriptSave {
+            destination,
+            revision: s.revision,
+            project: std::sync::Arc::clone(&s.project),
+            bytes: bytes.into(),
+        })?;
+        std::io::Result::Ok((path, version, len))
+    })();
+    let (staged, version, len) = match staged {
+        Ok(saved) => saved,
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                // An earlier accepted receipt must not clear the refused save's unsaved mark.
+                s.mark_unsaved();
+            }
+            return Err(refusal(&error));
+        }
+    };
+    if !s.is_dirty() {
+        s.saved_revision = s.revision.wrapping_sub(1);
+    }
+    s.browser_script_alias = match (invented, stored, opened_as) {
+        (_, _, Some(alias)) => Some(alias.to_owned()),
+        (false, false, None) => Some(asked),
+        _ => None,
+    };
+    s.browser_project_entry = Some(version);
+    s.browser_provisional_open = None;
+    s.project_stamp = s.services.stamp(&staged);
+    s.project_stamp_unverified = s.project_stamp.is_none();
+    s.path = Some(staged.clone());
+    s.note_project_path(&staged);
+    Ok(json!({"staged": true, "path": staged, "bytes": len}))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_to(s: &mut Session, path: &str, _stored: bool, _invented: bool) -> Result<Value> {
     let json = file_text(s, path)?;
     s.services.write_file(path, json.as_bytes()).map_err(|e| EngineError::Other(format!("cannot write {path}: {e}")))?;
     s.path = Some(path.to_string());
@@ -131,20 +239,26 @@ fn save_to(s: &mut Session, path: &str) -> Result<Value> {
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = str_p(p, "path").map(str::to_string).or_else(|| s.path.clone()).ok_or_else(|| bad("file.save", "no path: use file.saveAs {path}"))?;
-    save_to(s, &path)
+    let requested = str_p(p, "path");
+    let stored = requested.is_none() && s.path.is_some() || b_p(p, "storedProject").unwrap_or(false);
+    let path = requested.map(str::to_owned).or_else(|| s.path.clone());
+    let invented = path.is_none();
+    #[cfg(target_arch = "wasm32")]
+    let path = path.or_else(|| s.running_for_script().then(|| format!("/{}.ecproj", s.project_name())));
+    let path = path.ok_or_else(|| bad("file.save", "no path: use file.saveAs {path}"))?;
+    save_to(s, &path, stored, invented)
 }
 
 fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("file.saveAs", "missing `path`"))?;
-    save_to(s, path)
+    save_to(s, path, b_p(p, "storedProject").unwrap_or(false), false)
 }
 
 fn increment_save(s: &mut Session, _: &Value) -> Result<Value> {
     let cur = s.path.clone().ok_or_else(|| bad("file.incrementAndSave", "save the project first"))?;
     // After Effects: `Intro.aep` → `Intro 2.aep` → `Intro 3.aep`.
     let next = crate::autosave::increment_path(&cur, |p| s.file_ops().is_file(std::path::Path::new(p)));
-    save_to(s, &next)
+    save_to(s, &next, false, false)
 }
 
 fn revert(s: &mut Session, _: &Value) -> Result<Value> {
@@ -906,7 +1020,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("file.newProject", "New Project", ["File", "New"], Some("Cmd+Alt+N"), "{}", always, new_project),
         cmd!("file.openDemoProject", "Open Demo Project", ["Help"], None, "{}", always, demo),
-        cmd!("file.open", "Open Project...", ["File"], Some("Cmd+O"), "{path}", always, open),
+        cmd!("file.open", "Open Project...", ["File"], Some("Cmd+O"), "{path}", always, open_command),
         cmd!("file.save", "Save", ["File"], Some("Cmd+S"), "{path?}", always, save),
         cmd!("file.saveAs", "Save As...", ["File", "Save As"], Some("Cmd+Shift+S"), "{path}", always, save_as),
         cmd!("file.incrementAndSave", "Increment and Save", ["File"], Some("Cmd+Alt+Shift+S"), "{}", has_path, increment_save),

@@ -120,6 +120,14 @@ pub struct Session {
     /// The project as last opened or saved: the project is unmodified while it is this very
     /// snapshot, so undoing back to the saved state clears the modified mark.
     pub saved_project: Arc<Project>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_project_entry: Option<u64>,
+    /// The full name the script used to open or save this project, not its generated storage path.
+    #[cfg(target_arch = "wasm32")]
+    pub browser_script_alias: Option<String>,
+    /// When an unconfirmed table copy was opened: (its entry version, opening revision).
+    #[cfg(target_arch = "wasm32")]
+    pub browser_provisional_open: Option<(u64, u64)>,
     pub path: Option<String>,
     /// Size + mtime of `path` as last opened/saved by this session. The project watcher uses it
     /// to tell its own writes from an external edit.
@@ -327,6 +335,26 @@ pub type CommandGate = Arc<dyn Fn(&mut Session, &str, &Value) -> std::result::Re
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScriptCalls(u32);
 
+/// A script save destination. The browser uses the same request for preflight and staging.
+#[derive(Clone, Copy)]
+pub struct BrowserScriptDestination<'a> {
+    pub asked: &'a str,
+    pub invented: bool,
+    pub stored: bool,
+    pub current: Option<(&'a str, Option<u64>)>,
+    pub opened_as: Option<&'a str>,
+    pub epoch: u64,
+}
+
+/// A synchronous script's exact outgoing version, handed to the browser file table.
+#[cfg(target_arch = "wasm32")]
+pub struct BrowserScriptSave<'a> {
+    pub destination: BrowserScriptDestination<'a>,
+    pub revision: u64,
+    pub project: Arc<Project>,
+    pub bytes: Arc<[u8]>,
+}
+
 /// A thumbnail render ([`Session::thumbnail_job`]): (width, height, RGBA8).
 pub type ThumbnailJob = Box<dyn FnOnce() -> Option<(u32, u32, Vec<u8>)> + Send>;
 
@@ -380,6 +408,12 @@ impl Default for Session {
             // A fresh session gets its own process-monotonic stamp even before its first edit.
             ime_revision: commands::text_edit::next_ime_revision().unwrap_or(u64::MAX),
             saved_revision: 0,
+            #[cfg(target_arch = "wasm32")]
+            browser_project_entry: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_script_alias: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_provisional_open: None,
             path: None,
             project_stamp: None,
             project_stamp_unverified: false,

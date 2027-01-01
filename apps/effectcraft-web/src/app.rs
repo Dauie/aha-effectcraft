@@ -18,6 +18,12 @@ extern "C" {
     fn show_device_lost(message: &str, kept: bool);
     #[wasm_bindgen(js_name = installCanvasShortcuts)]
     fn install_canvas_shortcuts(canvas: &web_sys::HtmlCanvasElement);
+    #[wasm_bindgen(js_name = holdLeave)]
+    fn hold_leave(unsaved: bool);
+}
+
+pub(crate) fn hold_for_project_save() {
+    hold_leave(true);
 }
 
 /// Work for the UI thread with access to the app (posted by async tasks: picked files…).
@@ -43,12 +49,19 @@ pub fn page_url(rel: &str) -> String {
 
 thread_local! {
     static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+    static AFTER_TICK: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
     static CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
 }
 
 /// Run `f` on the UI thread at the next frame.
 pub fn post(f: impl FnOnce(&mut EffectcraftApp) + 'static) {
     ACTIONS.with(|a| a.borrow_mut().push(Box::new(f)));
+    repaint();
+}
+
+/// Run after queued input and commands have updated the project, even during a logic-only frame.
+pub(crate) fn post_after_tick(f: impl FnOnce(&mut EffectcraftApp) + 'static) {
+    AFTER_TICK.with(|a| a.borrow_mut().push(Box::new(f)));
     repaint();
 }
 
@@ -61,14 +74,7 @@ pub fn repaint() {
     });
 }
 
-/// Open a project or import media from table paths (picked or dropped files).
-pub(crate) fn open_or_import(app: &mut EffectcraftApp, paths: Vec<String>) {
-    let (projects, media): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".ecproj"));
-    if let Some(p) = projects.last()
-        && let Err(e) = app.session.execute("file.open", json!({"path": p}))
-    {
-        app.ui.status = e.to_string();
-    }
+fn import_paths(app: &mut EffectcraftApp, media: Vec<String>) {
     if !media.is_empty() {
         match app.session.execute("file.import", json!({"paths": media})) {
             Ok(r) => {
@@ -81,7 +87,91 @@ pub(crate) fn open_or_import(app: &mut EffectcraftApp, paths: Vec<String>) {
     }
 }
 
-/// The eframe app: the shared EffectCraft UI plus the browser host's per-frame duties.
+struct DropIntake<'a>(&'a mut EffectcraftApp);
+
+impl crate::browser_drop::Intake for DropIntake<'_> {
+    type Bytes = Arc<[u8]>;
+    type Media = files::PickedBytes;
+    type Opened = String;
+    type Error = effectcraft_engine::EngineError;
+
+    fn occupied(&self, path: &str) -> bool {
+        self.0.session.path.as_deref() == Some(path) || files::get(path).is_some()
+    }
+    fn stage(&mut self, path: &str, bytes: &Self::Bytes) {
+        files::STORE.put_file(path, bytes.clone(), false);
+    }
+    fn open(&mut self, path: &str) -> Result<Self::Opened, Self::Error> {
+        self.0.session.execute("file.open", json!({"path": path})).map(|_| path.to_owned())
+    }
+    fn discard_stage(&mut self, path: &str) {
+        files::STORE.remove_file(path);
+    }
+    fn opened(&mut self, path: &str, bytes: &Self::Bytes, media: Vec<Self::Media>) {
+        files::put(path, bytes.clone());
+        self.0.ui.start_screen = false;
+        import_paths(self.0, files::keep_footage(media));
+        crate::storage::request_after_edit();
+    }
+}
+
+pub(crate) fn open_project_bytes(app: &mut EffectcraftApp, name: &str, bytes: &Arc<[u8]>, media: Vec<files::PickedBytes>) -> Result<String, String> {
+    let path = crate::browser_drop::open(&mut DropIntake(app), "", name, bytes, media).map_err(|error| error.to_string())?;
+    // File-table collision suffixes are internal. Suggest what the person actually opened.
+    let original = files::path_for(name).trim_start_matches('/').to_owned();
+    let epoch = app.session.script_ui.project_epoch;
+    app.hooks.browser_project_save_name = Some((epoch, original.clone()));
+    app.session.browser_project_opened(&path);
+    app.hooks.browser_project_save_mirror = files::STORE.file_version(&path).map(|receipt| (path.clone(), receipt));
+    files::STORE.remember_project_name(&path, &original, bytes);
+    Ok(path)
+}
+
+/// A project from a picker, drop or page request stays outside durable storage until the
+/// unsaved-work decision and a successful engine Open. A name collision opens a new copy.
+pub(crate) fn ingest(
+    app: &mut EffectcraftApp,
+    epoch: u64,
+    read: Result<Vec<files::PickedBytes>, String>,
+    reply: impl FnOnce(Result<String, String>) + 'static,
+) {
+    use crate::browser_drop::{self, Batch};
+
+    if app.session.script_ui.project_epoch != epoch {
+        let message = effectcraft_ui_egui::i18n::tr("Nothing was opened or imported because the project changed while reading the files.").to_string();
+        app.ui.status = message.clone();
+        reply(Err(message));
+        return;
+    }
+    let batch = read.and_then(|files| browser_drop::split(files, |(name, _)| crate::store::is_project_file(name)).map_err(str::to_owned));
+    match batch {
+        Ok(Batch::Media(media)) => {
+            let paths = files::keep_footage(media);
+            let first = paths.first().cloned().unwrap_or_default();
+            import_paths(app, paths);
+            reply(Ok(first));
+        }
+        Ok(Batch::Open { project: (name, bytes), media }) => {
+            effectcraft_ui_egui::panels::unsaved::open_after_consent(app, None, move |app, saved| {
+                let result = crate::project_open::reject_stale_snapshot(app, &name, saved).and_then(|()| open_project_bytes(app, &name, &bytes, media));
+                if let Err(error) = &result {
+                    app.ui.status = error.clone();
+                }
+                reply(result);
+            });
+        }
+        Err(error) => {
+            app.ui.status = error.clone();
+            reply(Err(error));
+        }
+    }
+}
+
+fn post_intake(epoch: u64, read: Result<Vec<files::PickedBytes>, String>) {
+    post_after_tick(move |app| ingest(app, epoch, read, |_| {}));
+}
+
+/// The eframe app: the shared UI plus the browser host's per-frame duties.
 pub struct WebApp {
     pub app: EffectcraftApp,
     /// Keep the session snapshot (off with `?empty`; off with an explicit `"demo"` startup until
@@ -94,9 +184,22 @@ pub struct WebApp {
     pub document_title: String,
 }
 
+impl WebApp {
+    fn publish_leave_guard(&self) {
+        hold_leave(
+            self.app.session.is_dirty()
+                || self.app.hooks.browser_project_save_pending
+                || files::STORE.has_unconfirmed_script_files()
+                || self.app.session.is_rendering()
+                || files::outputs_waiting()
+                || persist::writing(),
+        );
+    }
+}
+
 impl eframe::App for WebApp {
     /// Take dropped files out of `raw_input` before eframe can replay them on a hidden tab, read them asynchronously
-    /// through `open_or_import`, then run the shared app's input hook.
+    /// through the shared intake, then run the shared app's input hook.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         // Files dropped on the page are input: read them here, where the browser's drop event is
         // still the current pass's, not from a later (possibly logic-only) tick.
@@ -107,7 +210,8 @@ impl eframe::App for WebApp {
         let dropped_files = std::mem::take(&mut raw_input.dropped_files);
         let dropped: Vec<web_sys::File> = dropped_files.iter().filter_map(|f| f.web_file().cloned()).collect();
         if !dropped.is_empty() {
-            files::read_files(dropped, |paths| post(move |app| open_or_import(app, paths)));
+            let epoch = self.app.session.script_ui.project_epoch;
+            files::read_picked(dropped, move |read| post_intake(epoch, read));
         }
         self.app.raw_input_hook(ctx, raw_input);
     }
@@ -121,6 +225,11 @@ impl eframe::App for WebApp {
             f(&mut self.app);
         }
         self.app.tick(ctx, frame);
+        crate::project_save::poll(&mut self.app, ctx);
+        let actions = AFTER_TICK.with(|a| std::mem::take(&mut *a.borrow_mut()));
+        for f in actions {
+            f(&mut self.app);
+        }
         // eframe on the web ignores `ViewportCommand::Title`: the tab title follows the open document here.
         if self.app.window_title() != self.document_title {
             self.document_title = self.app.window_title().to_owned();
@@ -128,7 +237,10 @@ impl eframe::App for WebApp {
         }
         api::poll_replies();
         // Render Queue outputs written this frame (here or by a worker) → downloads.
-        files::flush_downloads();
+        let rendering = self.app.session.is_rendering();
+        files::flush_downloads(rendering);
+        // Also publish from logic: a hidden tab may run without drawing.
+        self.publish_leave_guard();
         // The user's own work after a demo start is worth keeping too: turn the snapshot on.
         if self.demo_start && (self.app.session.path.is_some() || self.app.session.is_dirty()) {
             self.demo_start = false;
@@ -151,6 +263,10 @@ impl eframe::App for WebApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
+        crate::project_save::show_continue(&mut self.app, ui.ctx());
+        crate::project_open::show_continue(&mut self.app, ui.ctx());
+        self.publish_leave_guard();
+        crate::aha_handoff::after_editor(ui);
     }
 }
 
@@ -200,24 +316,18 @@ pub fn session() -> Session {
 
 /// Browser file pickers in place of the desktop's file dialogs.
 fn install_hooks(app: &mut EffectcraftApp) {
-    app.hooks.pick_files = Some(Box::new(|exts: &[&str]| {
+    app.hooks.browser_pick_files = Some(|epoch, exts| {
         let accept = exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",");
-        if let Err(e) = files::pick(&accept, true, |paths| post(move |app| open_or_import(app, paths))) {
+        if let Err(e) = files::pick(&accept, true, move |read| post_intake(epoch, read)) {
             log::warn!("file picker: {e:?}");
         }
-        // the import happens when the browser hands over the files
-        Vec::new()
-    }));
-    app.hooks.pick_open_project = Some(Box::new(|| {
-        if let Err(e) = files::pick(".ecproj", false, |paths| post(move |app| open_or_import(app, paths))) {
-            log::warn!("file picker: {e:?}");
-        }
-        None
-    }));
+    });
+    app.hooks.browser_open_project = Some(crate::project_open::begin);
     // Saving downloads the file: the chosen name is all a "save dialog" needs. A project (Save As,
     // Save a Copy) asks for the name, starting from the open project's (#2788): without asking,
     // Save As would replace the open project's file; Cancel cancels. A name that is already in
     // browser storage asks before replacing it, as the desktop's save dialogs do.
+    app.hooks.browser_project_save = Some(crate::project_save::start);
     app.hooks.pick_save = Some(Box::new(|name: &str| {
         let name = if name.is_empty() { "Untitled Project.ecproj" } else { name };
         if !std::path::Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("ecproj") || e.eq_ignore_ascii_case("ecprojx")) {
@@ -239,6 +349,16 @@ fn install_hooks(app: &mut EffectcraftApp) {
 /// Entry point (called by the page's bootstrap script once the wasm module is instantiated).
 #[wasm_bindgen]
 pub async fn start(canvas_id: String) -> Result<(), JsValue> {
+    if !crate::aha_handoff::accepts_page() {
+        crate::aha_handoff::started(false);
+        return Err("this page is not Aha Parallax".into());
+    }
+    let result = run(canvas_id).await;
+    crate::aha_handoff::started(result.is_ok());
+    result
+}
+
+async fn run(canvas_id: String) -> Result<(), JsValue> {
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     // Match System follows `?lang=` in the address, then the browser's languages; a language
     // chosen in Settings still wins.
@@ -255,7 +375,9 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     // Monotonic (performance.now) rather than the wall clock: a system-time jump must not turn
     // the storage-load report negative or huge.
     let t0 = web_time::Instant::now();
-    let stored = match persist::load(&query_value("storage").unwrap_or_default()).await {
+    let only_tab = persist::hold_session().await;
+    let storage = if only_tab { query_value("storage").unwrap_or_default() } else { "memory".to_string() };
+    let stored = match persist::load(&storage).await {
         Ok(n) => n,
         Err(e) => {
             log::warn!("browser storage unavailable: {e}");
@@ -270,7 +392,9 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
     // An explicit `"demo"` start leaves the saved session alone until the user opens or edits something.
     let keep_session = !empty && startup.keeps_session();
     browse::restore();
-    diskcache::init();
+    if persist::durable() {
+        diskcache::init();
+    }
     storage::refresh();
     let runner = eframe::WebRunner::new();
     runner
@@ -295,7 +419,7 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                     // The canvas can't present any more (#225): the page says so over it and
                     // offers a reload, which brings the session back when browser storage keeps it.
                     let lost = gpu_failures.clone();
-                    let kept = keep_session && persist::backend() != "memory";
+                    let kept = keep_session && persist::durable();
                     rs.device.set_device_lost_callback(move |reason, message| {
                         let message = format!("GPU device lost ({reason:?}): {message}");
                         lost.report(&message, true);
@@ -317,6 +441,9 @@ pub async fn start(canvas_id: String) -> Result<(), JsValue> {
                 api::set_info("restored", json!(restored));
                 // The ScriptUI panels open on the last visit open again.
                 let _ = session.execute("window.restoreScriptPanels", json!({}));
+                if !persist::durable() {
+                    session.toast("This tab can't keep work in browser storage. Download your Aha Parallax project before closing.");
+                }
                 let mut app = EffectcraftApp::new(session);
                 app.set_gpu_failure_bridge(gpu_failures);
                 app.ui.start_screen = home;

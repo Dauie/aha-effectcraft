@@ -30,6 +30,7 @@ pub mod footage_panel;
 pub(crate) mod frame_export;
 mod frontend;
 mod help;
+mod help_pages;
 mod import_project;
 mod journal;
 mod key_labels;
@@ -258,6 +259,9 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::learn::specs());
         v.extend(crate::templates::specs());
         v.extend(crate::preview::specs());
+        if cfg!(target_arch = "wasm32") {
+            v.retain(|spec| !crate::menus::unavailable_in_browser(spec.id));
+        }
         v
     })
 }

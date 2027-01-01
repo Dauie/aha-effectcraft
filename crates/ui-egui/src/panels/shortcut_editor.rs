@@ -310,7 +310,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             let b = ui.button(tr("Import..."));
             app.auto.add("shortcuts.import", b.rect, "Import");
             if b.clicked()
-                && let Some(p) = app.hooks.pick_files.as_ref().and_then(|f| f(&["json"]).into_iter().next())
+                && let Some(p) = app.pick_files(&["json"]).and_then(|files| files.into_iter().next())
             {
                 run.push(("shortcuts.import".into(), json!({"path": p})));
             }

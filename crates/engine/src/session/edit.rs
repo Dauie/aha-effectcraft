@@ -245,6 +245,12 @@ impl Session {
         self.roto_pending.clear();
         self.drop_tasks();
         self.script_ui.project_epoch = self.script_ui.project_epoch.wrapping_add(1);
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.browser_project_entry = None;
+            self.browser_script_alias = None;
+            self.browser_provisional_open = None;
+        }
         p.fix_next_id();
         let lost = upgrade_effects(&mut p);
         // The instances of the new project have identities of their own: no caller holds one yet.

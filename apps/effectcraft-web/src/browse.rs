@@ -24,13 +24,13 @@ extern "C" {
     #[wasm_bindgen(js_name = browseCanPickFolder)]
     fn can_pick_folder() -> bool;
     #[wasm_bindgen(js_name = browsePickFolder)]
-    fn pick_folder() -> js_sys::Promise;
+    fn pick_folder(remember: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_name = browseRestore)]
     fn restore_folders() -> js_sys::Promise;
     #[wasm_bindgen(js_name = browseReconnect)]
     fn reconnect(name: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_name = browseForget)]
-    fn forget(name: &str) -> js_sys::Promise;
+    fn forget(name: &str, remember: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_name = browseRead)]
     fn read(path: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_name = browsePickFiles)]
@@ -181,6 +181,9 @@ impl Browser for WebBrowser {
     fn fetch(&self, paths: &[String], params: &Value) -> bool {
         let missing: Vec<String> = paths.iter().filter(|p| p.starts_with(&format!("{FOLDERS}/")) && crate::files::get(p).is_none()).cloned().collect();
         if missing.is_empty() {
+            if !paths.is_empty() {
+                crate::storage::request_after_edit();
+            }
             return true;
         }
         let params = params.clone();
@@ -197,6 +200,7 @@ impl Browser for WebBrowser {
             }
             crate::post(move |app| match app.session.execute("mediaBrowser.import", params) {
                 Ok(r) => {
+                    crate::storage::request_after_edit();
                     if let Some(errs) = r["errors"].as_array().filter(|e| !e.is_empty()) {
                         app.ui.status = errs.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; ");
                     }
@@ -226,7 +230,7 @@ impl Browser for WebBrowser {
                 if !can_pick_folder() {
                     return Err("this browser cannot open folders (use Add Files… or Upload Folder…)".into());
                 }
-                spawn(pick_folder(), "Open Folder", |app, v| {
+                spawn(pick_folder(crate::persist::durable()), "Open Folder", |app, v| {
                     if let Some(n) = add_folder(&v) {
                         go(app, &format!("{FOLDERS}/{n}"));
                     }
@@ -252,7 +256,14 @@ impl Browser for WebBrowser {
                         let Some(path) = get("path").and_then(|v| v.as_string()) else { continue };
                         match get("bytes").and_then(|b| b.dyn_into::<js_sys::Uint8Array>().ok()) {
                             Some(bytes) => {
-                                crate::files::put(&format!("/{}", path.trim_start_matches('/')), bytes.to_vec().into());
+                                let path = format!("/{}", path.trim_start_matches('/'));
+                                let bytes = bytes.to_vec().into();
+                                if crate::store::is_project_file(&path) {
+                                    // A media intake never owns the browser copy of a saved project.
+                                    crate::files::STORE.put_project_copy(&path, None, bytes);
+                                } else {
+                                    crate::files::put(&path, bytes);
+                                }
                                 n += 1;
                             }
                             None => unread.push(match get("error").and_then(|e| e.as_string()).filter(|e| !e.is_empty()) {
@@ -264,6 +275,9 @@ impl Browser for WebBrowser {
                     // Cancelled: nothing to report.
                     if n == 0 && unread.is_empty() {
                         return;
+                    }
+                    if n > 0 {
+                        crate::storage::request_after_edit();
                     }
                     crate::post(move |app| {
                         app.ui.status = format!("{n} file(s) added to Browser Storage");
@@ -285,7 +299,7 @@ impl Browser for WebBrowser {
                     return Ok(json!({"pending": true}));
                 }
                 if let Some(name) = id.strip_prefix("forget:") {
-                    let _ = forget(name);
+                    let _ = forget(name, crate::persist::durable());
                     let mut st = state();
                     st.open.retain(|n| n != name);
                     st.disconnected.retain(|n| n != name);

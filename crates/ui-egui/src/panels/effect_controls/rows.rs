@@ -523,9 +523,9 @@ fn value_file(app: &mut EffectcraftApp, ui: &mut egui::Ui, cx: &PropCx, value: &
             ParamUi::File { filters } => filters.iter().map(String::as_str).collect(),
             _ => vec![],
         };
-        match app.hooks.pick_files.as_ref() {
-            Some(pick) => {
-                if let Some(path) = pick(&filters).into_iter().next() {
+        match app.pick_files(&filters) {
+            Some(paths) => {
+                if let Some(path) = paths.into_iter().next() {
                     actions.push(("prop.set".into(), json!({"layer": layer.id.0, "prop": uid, "value": path})));
                 }
             }

@@ -30,6 +30,7 @@
 //! Queue item being rendered becomes "User Stopped".
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -726,8 +727,43 @@ pub struct OffloadedJob {
 pub struct RemoteRender {
     pub id: u64,
     pub inbox: Arc<Inbox>,
-    /// The queue items in the job.
-    pub ids: Vec<u64>,
+    /// The queue items in this run, independent of project edits and sampled progress.
+    ids: Vec<u64>,
+    finished: HashSet<u64>,
+    started: Option<u64>,
+}
+
+impl RemoteRender {
+    pub(crate) fn new(id: u64, inbox: Arc<Inbox>, ids: Vec<u64>) -> Self {
+        Self { id, inbox, ids, finished: HashSet::new(), started: None }
+    }
+
+    fn accept(&mut self, update: &ItemUpdate) -> bool {
+        match update {
+            ItemUpdate::Started { id, .. } if !self.finished.contains(id) => {
+                self.started = Some(*id);
+                true
+            }
+            ItemUpdate::Started { .. } => false,
+            ItemUpdate::Finished { id, .. } => {
+                if self.started == Some(*id) {
+                    self.started = None;
+                }
+                self.finished.insert(*id)
+            }
+        }
+    }
+
+    pub(crate) fn finish_unanswered(&mut self, updates: &mut Vec<ItemUpdate>, status: RenderStatus) {
+        // Keep the active item's outcome last, so render progress reports it rather than
+        // a later item that never got a Started reply.
+        let started = self.started.take();
+        for id in self.ids.iter().copied().filter(|id| Some(*id) != started).chain(started) {
+            if self.finished.insert(id) {
+                updates.push(ItemUpdate::Finished { id, status: status.clone(), seconds: 0.0, output: None, timing: None });
+            }
+        }
+    }
 }
 
 impl Session {
@@ -894,8 +930,8 @@ impl Session {
     /// Feed a remote render's replies into its [`JobShared`]; a cancelled one is wrapped up here
     /// (the item being rendered and the ones after it become "User Stopped").
     pub(crate) fn drain_remote_render(&mut self) {
-        let Some(job) = &self.render_job else { return };
-        let Some(remote) = &job.remote else { return };
+        let Some(job) = &mut self.render_job else { return };
+        let Some(remote) = &mut job.remote else { return };
         let shared = job.shared.clone();
         for r in remote.inbox.take() {
             match r {
@@ -903,19 +939,14 @@ impl Session {
                     let fin = crate::render_queue::lock(&shared.state).finished;
                     *crate::render_queue::lock(&shared.state) = JobState { finished: fin, ..state };
                 }
-                WorkerReply::Item { update } => crate::render_queue::lock(&shared.updates).push(update),
+                WorkerReply::Item { update } => {
+                    if remote.accept(&update) {
+                        crate::render_queue::lock(&shared.updates).push(update);
+                    }
+                }
                 WorkerReply::Failed { error } => {
                     log::warn!("render worker: {error}");
-                    let cur = crate::render_queue::lock(&shared.state).current;
-                    if let Some(id) = cur {
-                        crate::render_queue::lock(&shared.updates).push(ItemUpdate::Finished {
-                            id,
-                            status: RenderStatus::Failed(error),
-                            seconds: 0.0,
-                            output: None,
-                            timing: None,
-                        });
-                    }
+                    remote.finish_unanswered(&mut crate::render_queue::lock(&shared.updates), RenderStatus::Failed(error));
                 }
                 WorkerReply::Done => crate::render_queue::lock(&shared.state).finished = true,
                 _ => {}

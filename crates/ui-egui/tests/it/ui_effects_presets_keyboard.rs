@@ -68,6 +68,30 @@ fn tab_reaches_the_list_once_and_leaves_it() {
 }
 
 #[test]
+fn native_tab_end_and_return_apply_the_last_filtered_effect_without_idle_frames() {
+    let mut h = harness();
+    h.state_mut().ui.effects_search = "Gaussian Blur".into();
+    h.run_steps(3);
+    h.get_by_label("Search effects and presets").focus();
+    h.run_steps(2);
+    assert_eq!(focused(&h).map(|f| f.0), Some(Role::TextInput));
+
+    h.key_press(Key::Tab);
+    h.step();
+    assert_eq!(focused(&h).map(|f| f.1).as_deref(), Some("Effects & Presets options"));
+    h.key_press(Key::Tab);
+    h.step();
+    assert_eq!(focused(&h).map(|f| f.0), Some(Role::TreeItem));
+    h.key_press(Key::End);
+    h.step();
+    assert_eq!(focused(&h).map(|f| f.1).as_deref(), Some("Gaussian Blur (Legacy)"));
+    assert!(h.state().session.state.last_effect.is_none(), "navigation alone does not apply an effect");
+    h.key_press(Key::Enter);
+    h.step();
+    assert_eq!(h.state().session.state.last_effect.as_deref(), Some("ec.obsolete.gaussianlegacy"), "Return applied the row in its own frame");
+}
+
+#[test]
 fn arrows_home_end_move_the_cursor_and_the_focus() {
     let mut h = harness();
     tab_into_list(&mut h);

@@ -10,7 +10,7 @@ static site in `effectcraft-web-<version>/`:
 | `effectcraft_web_bg.wasm` | The app: about 58 MB, about 17 MB with gzip and 10 MB with Brotli (v0.3.1) |
 | `snippets/…/js/host.js` | Browser glue (storage, audio, workers) |
 | `worker.js`, `audio-worklet.js` | Render and frame workers, and audio playback |
-| `sw.js`, `manifest.webmanifest`, icons | Offline install: the service worker and the app manifest |
+| `start.js`, `editor.css`, `effectcraft-config.json`, `favicon.svg` | Start script, page styles, what to open on load, icon |
 | `_headers`, `.htaccess` | Sample header rules for Netlify/Cloudflare Pages and Apache |
 
 There is no server-side code. Upload the folder's contents anywhere that serves static files.
@@ -24,8 +24,7 @@ URLs. So the site works at a domain root (`https://example.com/`), under a prefi
 
 The file names are the same in every release (`effectcraft_web_bg.wasm` and so on), so browsers
 must revalidate them: a long-lived cache would keep returning visitors on the old version after
-you upgrade in place. Revalidation is cheap (an unchanged file answers `304 Not Modified`), and
-the service worker keeps the app for offline use after the first visit. To cache the files for
+you upgrade in place. Revalidation is cheap (an unchanged file answers `304 Not Modified`). To cache the files for
 longer, serve each release from its own versioned path (`/effectcraft/0.4.0/`).
 
 ## Required server settings
@@ -36,7 +35,7 @@ longer, serve each release from its own versioned path (`/effectcraft/0.4.0/`).
 - **Compression:** turn on gzip or Brotli for `.wasm`, `.js` and `.html`. For v0.3.1 that takes
   the download from about 58 MB to about 17 MB (gzip) or 10 MB (Brotli). You can also
   precompress (`brotli -k *.wasm`) and let the server send `Content-Encoding: br`.
-- **Caching:** `Cache-Control: no-cache` (revalidate) on `index.html`, `sw.js` and the `.wasm`
+- **Caching:** `Cache-Control: no-cache` (revalidate) on `index.html` and the `.wasm`
   and `.js` files, since their names don't change between releases (see above).
 - **HTTPS:** WebGPU (and the clipboard) only work in a secure context, which means `https://`
   or `http://localhost`. Over plain HTTP elsewhere, the app falls back to WebGL2.
@@ -52,7 +51,7 @@ location /effectcraft/ {
     types { application/wasm wasm; text/javascript js; text/html html; }
     gzip on;
     gzip_types application/wasm text/javascript text/html;
-    location ~* (\.(wasm|js)|index\.html)$ { add_header Cache-Control "no-cache"; }
+    location ~* (\.(wasm|js)|index\.html|editor\.css)$ { add_header Cache-Control "no-cache"; }
 }
 ```
 

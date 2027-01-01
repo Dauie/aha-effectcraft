@@ -174,7 +174,7 @@ function BridgeTalk() {
   this.onTimeout = null;
 }
 BridgeTalk.prototype.send = function () {
-  throw __err("BridgeTalk: sending messages to other applications is not supported in EffectCraft");
+  throw __err("BridgeTalk: sending messages to other applications is not supported in Aha Parallax");
 };
 BridgeTalk.prototype.sendResult = BridgeTalk.prototype.send;
 BridgeTalk.prototype.toString = function () { return "[object BridgeTalk]"; };
@@ -214,6 +214,8 @@ function File(path) {
   this.lineFeed = "Unix";
   this.error = "";
 }
+// A Project.file names the actual storage entry, not a script-requested alias.
+var __storedProjectFiles = new WeakSet();
 File.prototype = {
   constructor: File,
   get fsName() { return this.__path; },
@@ -223,24 +225,33 @@ File.prototype = {
   get displayName() { return this.name; },
   get path() { var p = this.__path.split(/[\/\\]/); p.pop(); return p.join("/"); },
   get parent() { return new Folder(this.path); },
-  get exists() { return JSON.parse(__file("exists", this.__path)) === true; },
-  get length() { return this.__buf !== null ? this.__buf.length : (this.exists ? JSON.parse(__file(this.encoding.toUpperCase() === "BINARY" ? "readBinary" : "read", this.__path)).length : 0); },
+  get exists() { return JSON.parse(__file("exists", this.__path, undefined, __storedProjectFiles.has(this))) === true; },
+  get length() {
+    if (this.__buf !== null) return this.__buf.length;
+    if (!this.exists) return 0;
+    var op = this.encoding.toUpperCase() === "BINARY" ? "readBinary" : "read";
+    return JSON.parse(__file(op, this.__path, undefined, __storedProjectFiles.has(this))).length;
+  },
   get eof() { return this.__buf === null || this.__pos >= this.__buf.length; },
   toString: function () { return this.__path; },
   open: function (mode) {
     mode = (mode || "r").charAt(0).toLowerCase();
     this.__mode = mode;
     this.__pos = 0;
+    var read = this.encoding.toUpperCase() === "BINARY" ? "readBinary" : "read";
     if (mode === "r" || mode === "e") {
+      // Edit reads the literal target, so it does not seed a write with another file's bytes.
+      var direct = mode === "e" || __storedProjectFiles.has(this);
       // Throws when the location is off limits (the scripting file gate).
-      if (!JSON.parse(__file("access", this.__path))) {
+      if (!JSON.parse(__file("access", this.__path, undefined, direct))) {
         if (mode === "r") { this.error = "File not found"; return false; }
         this.__buf = "";
         return true;
       }
-      this.__buf = JSON.parse(__file(this.encoding.toUpperCase() === "BINARY" ? "readBinary" : "read", this.__path));
+      this.__buf = JSON.parse(__file(read, this.__path, undefined, direct));
     } else if (mode === "a") {
-      this.__buf = this.exists ? JSON.parse(__file(this.encoding.toUpperCase() === "BINARY" ? "readBinary" : "read", this.__path)) : "";
+      var exists = JSON.parse(__file("exists", this.__path, undefined, true));
+      this.__buf = exists ? JSON.parse(__file(read, this.__path, undefined, true)) : "";
       this.__pos = this.__buf.length;
     } else {
       // Check the gate now, like After Effects refusing to open a file for writing.
@@ -284,7 +295,7 @@ File.prototype = {
     return true;
   },
   remove: function () { return JSON.parse(__file("remove", this.__path)); },
-  copy: function (to) { return JSON.parse(__file("copy", this.__path, __str(to))); },
+  copy: function (to) { return JSON.parse(__file("copy", this.__path, __str(to), __storedProjectFiles.has(this))); },
   rename: function () { throw __err("File.rename is not supported"); },
   execute: function () { return JSON.parse(__file("execute", this.__path)); },
   openDlg: function (prompt, filter, multiSelect) { return __pickFile("open", prompt, filter, multiSelect, this.__path); },
@@ -1988,7 +1999,13 @@ Project.prototype = {
   get rootFolder() { return __item(0); },
   get activeItem() { return __item(this.__info().active); },
   get selection() { return this.__info().selection.map(__item); },
-  get file() { var p = this.__info().path; return p ? new File(p) : null; },
+  get file() {
+    var p = this.__info().path;
+    if (!p) return null;
+    var f = new File(p);
+    __storedProjectFiles.add(f);
+    return f;
+  },
   get dirty() { return this.__info().dirty; },
   get renderQueue() { return new RenderQueue(); },
   get bitsPerChannel() { return this.__info().bitsPerChannel; },
@@ -2023,15 +2040,19 @@ Project.prototype = {
   },
   layerByID: function () { return null; },
   save: function (file) {
-    if (file) __call("file.saveAs", { path: __str(file) });
+    if (file) __call("file.saveAs", { path: __str(file), storedProject: __storedProjectFiles.has(file) });
     else __call("file.save", {});
     return true;
   },
   saveAs: function (file) { return this.save(file); },
   saveWithDialog: function () { if (this.file) return this.save(); return false; },
   close: function (opt) {
-    if (opt === CloseOptions.SAVE_CHANGES && this.file) this.save();
-    __call("file.newProject", {});
+    var save = opt === CloseOptions.SAVE_CHANGES;
+    var named = save && !!this.file;
+    if (named) this.save();
+    // The browser also stores an untitled project before replacing it. The desktop's New
+    // ignores the extra flag and retains its existing scripting behaviour.
+    __call("file.newProject", save && !named ? { saveUnnamed: true } : {});
     return true;
   },
   importFile: function (opts) {
@@ -2110,7 +2131,7 @@ var app = {
   newProject: function () { __call("file.newProject", {}); return new Project(); },
   open: function (file) {
     if (!file) return null;
-    __call("file.open", { path: __str(file) });
+    __call("file.open", { path: __str(file), storedProject: __storedProjectFiles.has(file) });
     return new Project();
   },
   quit: function () {},

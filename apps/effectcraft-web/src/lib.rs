@@ -26,6 +26,8 @@ pub mod startup;
 pub mod store;
 
 #[cfg(target_arch = "wasm32")]
+mod aha_handoff;
+#[cfg(target_arch = "wasm32")]
 pub mod api;
 #[cfg(target_arch = "wasm32")]
 mod app;
@@ -33,6 +35,12 @@ mod app;
 pub mod audio;
 #[cfg(target_arch = "wasm32")]
 pub mod browse;
+#[cfg(target_arch = "wasm32")]
+mod browser_drop;
+#[cfg(any(target_arch = "wasm32", test))]
+// Shared save pattern: this adapter does not use every entry point.
+#[allow(dead_code, unused_imports)]
+mod browser_write_queue;
 #[cfg(target_arch = "wasm32")]
 pub mod config_file;
 #[cfg(target_arch = "wasm32")]
@@ -43,6 +51,10 @@ pub mod files;
 pub mod frames;
 #[cfg(target_arch = "wasm32")]
 pub mod persist;
+#[cfg(target_arch = "wasm32")]
+mod project_open;
+#[cfg(target_arch = "wasm32")]
+mod project_save;
 #[cfg(target_arch = "wasm32")]
 pub mod storage;
 #[cfg(target_arch = "wasm32")]

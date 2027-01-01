@@ -106,22 +106,22 @@ craft-frame = { version = "0.1.0", git = "https://github.com/storytold/craft-lib
 craft-color = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "33be35625e252cc4f06aa375b3b428521faea37d" }
 craft-time = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "33be35625e252cc4f06aa375b3b428521faea37d" }
 craft-audio = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "33be35625e252cc4f06aa375b3b428521faea37d", default-features = false, features = ["aac-decode", "aac-encode", "alac-decode", "opus-decode", "opus-encode", "ac3-decode", "mp3-decode", "mpa-decode"] }
-craft-video = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "33be35625e252cc4f06aa375b3b428521faea37d", features = ["h264-decode", "h264-encode", "prores", "hevc-encode", "vp9-encode", "av1", "threads"] }
+craft-video = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "33be35625e252cc4f06aa375b3b428521faea37d", features = ["h264-decode", "h264-encode", "prores", "hevc-encode", "vp9-encode", "av1"] }
 # FilmCraft builds these too, at its rev: one build each (33be3562..8fa4db64 changed only their docs and tests).
 craft-dpx = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "33be35625e252cc4f06aa375b3b428521faea37d" }
 craft-psd = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "33be35625e252cc4f06aa375b3b428521faea37d" }
 
 # footage decoding: FilmCraft's pure-Rust crates, pinned to a revision (plan/adr/0001).
 # Only `crates/media`, `crates/export` and `crates/interchange` may depend on these.
-filmcraft-codecs = { git = "https://github.com/storytold/filmcraft", rev = "e7345f6e04a9bb921c2613a6aa92d162edf39b3b" }
-filmcraft-media = { git = "https://github.com/storytold/filmcraft", rev = "e7345f6e04a9bb921c2613a6aa92d162edf39b3b" }
-filmcraft-frame = { git = "https://github.com/storytold/filmcraft", rev = "e7345f6e04a9bb921c2613a6aa92d162edf39b3b" }
-filmcraft-color = { git = "https://github.com/storytold/filmcraft", rev = "e7345f6e04a9bb921c2613a6aa92d162edf39b3b" }
-filmcraft-time = { git = "https://github.com/storytold/filmcraft", rev = "e7345f6e04a9bb921c2613a6aa92d162edf39b3b" }
+filmcraft-codecs = { git = "https://github.com/Dauie/aha-filmcraft", rev = "f5d61fb6814b4640f44026f9deca0e51c3835dc4" }
+filmcraft-media = { git = "https://github.com/Dauie/aha-filmcraft", rev = "f5d61fb6814b4640f44026f9deca0e51c3835dc4" }
+filmcraft-frame = { git = "https://github.com/Dauie/aha-filmcraft", rev = "f5d61fb6814b4640f44026f9deca0e51c3835dc4" }
+filmcraft-color = { git = "https://github.com/Dauie/aha-filmcraft", rev = "f5d61fb6814b4640f44026f9deca0e51c3835dc4" }
+filmcraft-time = { git = "https://github.com/Dauie/aha-filmcraft", rev = "f5d61fb6814b4640f44026f9deca0e51c3835dc4" }
 # timeline interchange (EDL, FCP7 XML, FCPXML, OTIO) for Premiere Pro interop (crates/interchange only)
-filmcraft-interchange = { git = "https://github.com/storytold/filmcraft", rev = "e7345f6e04a9bb921c2613a6aa92d162edf39b3b" }
-filmcraft-project = { git = "https://github.com/storytold/filmcraft", rev = "e7345f6e04a9bb921c2613a6aa92d162edf39b3b" }
-filmcraft-geom = { git = "https://github.com/storytold/filmcraft", rev = "e7345f6e04a9bb921c2613a6aa92d162edf39b3b" }
+filmcraft-interchange = { git = "https://github.com/Dauie/aha-filmcraft", rev = "f5d61fb6814b4640f44026f9deca0e51c3835dc4" }
+filmcraft-project = { git = "https://github.com/Dauie/aha-filmcraft", rev = "f5d61fb6814b4640f44026f9deca0e51c3835dc4" }
+filmcraft-geom = { git = "https://github.com/Dauie/aha-filmcraft", rev = "f5d61fb6814b4640f44026f9deca0e51c3835dc4" }
 
 # gpu (the same wgpu eframe / egui-wgpu use)
 wgpu = { version = "30.0.1", features = ["fragile-send-sync-non-atomic-wasm"] }
@@ -251,6 +251,55 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The browser downloads and compiles the whole program before anything shows, so it is built for size
+# and without symbol names. What renders, decodes or encodes pictures and sound stays fast.
+[profile.web-release]
+inherits = "release"
+opt-level = "z"
+strip = true
+
+[profile.web-release.package.effectcraft-raster]
+opt-level = 3
+
+[profile.web-release.package.effectcraft-render]
+opt-level = 3
+
+[profile.web-release.package.effectcraft-gpu]
+opt-level = 3
+
+[profile.web-release.package.effectcraft-effects]
+opt-level = 3
+
+[profile.web-release.package.effectcraft-track]
+opt-level = 3
+
+[profile.web-release.package.effectcraft-export]
+opt-level = 3
+
+[profile.web-release.package.craft-video]
+opt-level = 3
+
+[profile.web-release.package.craft-audio]
+opt-level = 3
+
+[profile.web-release.package.craft-media]
+opt-level = 3
+
+[profile.web-release.package.filmcraft-h264]
+opt-level = 3
+
+[profile.web-release.package.filmcraft-hevc]
+opt-level = 3
+
+[profile.web-release.package.filmcraft-vp9]
+opt-level = 3
+
+[profile.web-release.package.filmcraft-dnx]
+opt-level = 3
+
+[profile.web-release.package.filmcraft-av1]
+opt-level = 3
 
 [patch.crates-io]
 hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "842aedc3b7fdd1500d095ba4fd62a7b60e8b04da", version = "=0.7.2" }

@@ -250,7 +250,7 @@ fn native_query(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     let a = arg_json(args, 1, ctx)?;
     let r = with_active(|act| match kind.as_str() {
         "app" => Ok(json!({
-            "version": format!("26.0 (EffectCraft {})", env!("CARGO_PKG_VERSION")),
+            "version": format!("26.0 (Aha Parallax {})", env!("CARGO_PKG_VERSION")),
             "buildName": env!("CARGO_PKG_VERSION"),
             "scriptName": act.name,
             "allowFiles": act.session.prefs.scripting.allow_scripts_write_files,
@@ -411,18 +411,31 @@ fn check_access(s: &Session, path: &str, write: bool) -> Result<std::path::PathB
     Err(format!("Unable to access {path}: scripts can only read files in the project's folder unless {GATE} is on"))
 }
 
+/// Gate the path the script supplied before looking up a read-only project alias. An exact
+/// Project.file (or a probe for a file opened for writing) uses the literal entry instead.
+fn readable_file_path(s: &Session, asked: &str, _direct: bool) -> Result<std::path::PathBuf, String> {
+    let path = check_access(s, asked, false)?;
+    #[cfg(target_arch = "wasm32")]
+    if !_direct && path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("ecproj") || ext.eq_ignore_ascii_case("ecprojx")) {
+        let (actual, _) = s.services.browser_script_project_path(asked, false);
+        return Ok(actual.into());
+    }
+    Ok(path)
+}
+
 /// Encode a binary script string as bytes, without silently corrupting code points outside
 /// the one-byte range supported by ExtendScript's BINARY encoding.
 fn binary_bytes(data: &str) -> Result<Vec<u8>, String> {
     data.chars().map(|c| u8::try_from(c as u32).map_err(|_| format!("BINARY encoding cannot represent U+{:04X}", c as u32))).collect()
 }
 
-/// `__file(op, path, data)`: text and one-byte-per-character BINARY reads/writes,
-/// byte-for-byte copy, plus file and folder operations.
+/// `__file(op, path, data, direct)`: text and one-byte-per-character BINARY reads/writes,
+/// byte-for-byte copy, plus file and folder operations. `direct` skips aliases on reads.
 fn native_file(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let op = arg_string(args, 0, ctx)?;
     let path = arg_string(args, 1, ctx)?;
     let data = if args.len() > 2 { arg_string(args, 2, ctx)? } else { String::new() };
+    let direct = args.get(3).is_some_and(JsValue::to_boolean);
     let r: Result<J, String> = with_active(|a| {
         // File.execute(): opened with its default application through `file.executeFile`
         // (Allow Scripts to Write Files gate, Warn User When Executing Files confirmation).
@@ -433,17 +446,17 @@ fn native_file(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
         match op.as_str() {
             // Through the session's services, like the reads: hosts without a file system (the
             // browser's file table) answer for their own files.
-            "access" => Ok(json!(s.services.exists(&check_access(s, &path, false)?.to_string_lossy()))),
-            "exists" | "isDir" => {
-                // Unreadable locations report "missing" instead of failing.
-                let Ok(p) = check_access(s, &path, false) else { return Ok(json!(false)) };
-                let p = p.to_string_lossy();
-                Ok(json!(if op == "exists" { s.services.exists(&p) } else { s.services.is_dir(&p) }))
-            }
+            "access" | "exists" => match readable_file_path(s, &path, direct) {
+                Ok(p) => Ok(json!(s.services.exists(&p.to_string_lossy()))),
+                // File.exists reports unreadable locations as missing instead of throwing.
+                Err(_) if op == "exists" => Ok(json!(false)),
+                Err(error) => Err(error),
+            },
+            "isDir" => Ok(json!(check_access(s, &path, false).is_ok_and(|p| s.services.is_dir(&p.to_string_lossy())))),
             // The write gate alone, with no side effect on the file (export wrappers).
             "checkWrite" => check_access(s, &path, true).map(|_| json!(true)),
             "read" | "readBinary" => {
-                let p = check_access(s, &path, false)?;
+                let p = readable_file_path(s, &path, direct)?;
                 let bytes = s.services.read_file(&p.to_string_lossy()).map_err(|e| format!("Unable to read {path}: {e}"))?;
                 if op == "readBinary" {
                     // Each byte becomes a single JS character (U+0000..U+00FF).
@@ -461,15 +474,15 @@ fn native_file(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
                 } else {
                     bytes.extend_from_slice(data.as_bytes());
                 }
-                s.services.write_file(&ps, &bytes).map_err(|e| format!("Unable to write {path}: {e}"))?;
+                s.services.write_script_file(&ps, &bytes).map_err(|e| format!("Unable to write {path}: {e}"))?;
                 Ok(json!(bytes.len()))
             }
             "copy" => {
-                let src = check_access(s, &path, false)?;
+                let src = readable_file_path(s, &path, direct)?;
                 let dst = check_access(s, &data, true)?;
                 // Copy the original bytes, not UTF-8-decoded script text.
                 let bytes = s.services.read_file(&src.to_string_lossy()).map_err(|e| format!("Unable to read {path}: {e}"))?;
-                s.services.write_file(&dst.to_string_lossy(), &bytes).map_err(|e| format!("Unable to write {data}: {e}"))?;
+                s.services.write_script_file(&dst.to_string_lossy(), &bytes).map_err(|e| format!("Unable to write {data}: {e}"))?;
                 Ok(json!(true))
             }
             "list" => {
@@ -493,7 +506,7 @@ fn native_file(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsV
                 Ok(json!(r.is_ok()))
             }
             "network" => Err(if s.prefs.scripting.allow_scripts_write_files {
-                "network access from scripts is not supported in EffectCraft".to_string()
+                "network access from scripts is not supported in Aha Parallax".to_string()
             } else {
                 format!("scripts can't access the network unless {GATE} is on")
             }),
@@ -581,7 +594,7 @@ pub(crate) fn new_context() -> Result<Context, String> {
         (js_string!("__print"), 1, native_print),
         (js_string!("__undo"), 2, native_undo),
         (js_string!("__task"), 4, native_task),
-        (js_string!("__file"), 3, native_file),
+        (js_string!("__file"), 4, native_file),
         (js_string!("__evalFile"), 2, native_eval_file),
         (js_string!("__sock"), 3, crate::socket::native_sock),
         (js_string!("__uiNewId"), 0, crate::ui::native_new_id),

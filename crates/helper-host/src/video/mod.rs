@@ -59,7 +59,7 @@ pub fn check_hello(reply: VideoReply, app_version: &str) -> Result<VideoHello, S
     let who = format!("{name} {helper_version}");
     if version != PROTOCOL_VERSION {
         return Err(format!(
-            "the video helper {who} speaks helper protocol {version}, this EffectCraft {app_version} speaks {PROTOCOL_VERSION}: install the video helper built for EffectCraft {app_version}"
+            "the video helper {who} speaks helper protocol {version}, this Aha Parallax {app_version} speaks {PROTOCOL_VERSION}: install the video helper built for Aha Parallax {app_version}"
         ));
     }
     let Some(video) = video else {
@@ -67,7 +67,7 @@ pub fn check_hello(reply: VideoReply, app_version: &str) -> Result<VideoHello, S
     };
     if video.version != VIDEO_VERSION {
         return Err(format!(
-            "the video helper {who} speaks video protocol {}, this EffectCraft {app_version} speaks {VIDEO_VERSION}: install the video helper built for EffectCraft {app_version}",
+            "the video helper {who} speaks video protocol {}, this Aha Parallax {app_version} speaks {VIDEO_VERSION}: install the video helper built for Aha Parallax {app_version}",
             video.version
         ));
     }
@@ -76,7 +76,7 @@ pub fn check_hello(reply: VideoReply, app_version: &str) -> Result<VideoHello, S
     };
     if app < min {
         return Err(format!(
-            "the video helper {who} needs EffectCraft {} or newer, this is {app_version}: update EffectCraft or install an older video helper",
+            "the video helper {who} needs Aha Parallax {} or newer, this is {app_version}: update Aha Parallax or install an older video helper",
             video.app_min
         ));
     }

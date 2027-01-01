@@ -33,7 +33,7 @@ craft-frame = { workspace = true }
 craft-media = { workspace = true, features = ["mpegts", "avi", "mxf"] }
 craft-media-source = { workspace = true, features = ["y4m"] }
 craft-time = { workspace = true }
-craft-video = { workspace = true, features = ["h264-decode", "hevc-decode", "vp9-decode", "vp8-decode", "av1-decode", "prores", "dnx", "mpeg2-decode", "ffv1", "apv-decode", "threads"] }
+craft-video = { workspace = true, features = ["h264-decode", "hevc-decode", "vp9-decode", "vp8-decode", "av1-decode", "prores", "dnx", "mpeg2-decode", "ffv1", "apv-decode"] }
 filmcraft-frame = { workspace = true }
 filmcraft-color = { workspace = true }
 filmcraft-time = { workspace = true }
@@ -42,6 +42,9 @@ image = { workspace = true, features = ["gif", "webp", "tiff", "bmp", "exr", "tg
 rayon = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-video = { workspace = true, features = ["threads"] }
 
 [dev-dependencies]
 # Writes the OpenEXR files of the tests (reading is craft-exr's).

@@ -39,6 +39,7 @@ pub mod gpu_failure;
 pub mod header;
 pub mod i18n;
 pub mod icons;
+pub mod keystrokes;
 pub mod menu_keys;
 pub mod menus;
 pub mod native_menu;
@@ -385,6 +386,8 @@ pub struct EffectcraftApp {
     want_paint: bool,
     /// The synthetic batch moved into raw input has not been applied by a UI pass yet.
     synthetic_in_flight: bool,
+    /// Keys of a slow frame that wait for the next one.
+    keystrokes: keystrokes::Keystrokes,
     /// The events of that batch while egui applies them (never fed to a second pass).
     synthetic_in_flight_events: Vec<egui::Event>,
     /// The viewer scale the last UI pass drew at: playback prefetches without a viewer pass.

@@ -9,6 +9,9 @@ pub fn pcraft_too_large() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, "PhotoCraft bundle exceeds the 512 MiB input limit")
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) const DOWNLOAD_UNCONFIRMED: &str = "The download has started. Aha Parallax can't check whether it was kept.";
+
 /// Host services (file access) injected by the frontend.
 pub trait Services: Send + Sync {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
@@ -40,6 +43,46 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// A literal write requested by the script File API, not a project Save or an export.
+    fn write_script_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file(path, data)
+    }
+    /// Check the browser's waiting-byte limit before a script starts encoding its save.
+    #[cfg(target_arch = "wasm32")]
+    fn begin_script_project_save(&self, _destination: crate::BrowserScriptDestination<'_>) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser file table is available"))
+    }
+    /// Resolve a script's virtual project path. The optional ticket says which entry the script
+    /// previously wrote at the resolved path; it does not authorize overwriting changed bytes.
+    #[cfg(target_arch = "wasm32")]
+    fn browser_script_project_path(&self, path: &str, _stored: bool) -> (String, Option<u64>) {
+        (path.to_owned(), None)
+    }
+    /// Make a script's exact copy readable immediately; browser storage confirms it later.
+    #[cfg(target_arch = "wasm32")]
+    fn stage_script_project(&self, _save: crate::BrowserScriptSave<'_>) -> std::io::Result<(String, u64)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser file table is available"))
+    }
+    /// The table's entry identity and whether it still awaits a durable script-save receipt.
+    #[cfg(target_arch = "wasm32")]
+    fn browser_project_entry(&self, _path: &str) -> Option<(u64, bool)> {
+        None
+    }
+    /// Send an output to the browser without replacing a stored file of the same name.
+    #[cfg(target_arch = "wasm32")]
+    fn download_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser download is available"))
+    }
+    /// Hand a preview's files to a browser as one download, without touching its file table.
+    #[cfg(target_arch = "wasm32")]
+    fn download_preview(&self, _files: Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "No browser preview download is available"))
+    }
+    /// Find the actual memory-table file for a browser post-render action.
+    #[cfg(target_arch = "wasm32")]
+    fn post_render_source(&self, path: &str, _sequence: bool) -> Result<String, String> {
+        Ok(path.to_string())
+    }
     /// Whether a file exists (the background footage check after open).
     fn exists(&self, path: &str) -> bool {
         std::path::Path::new(path).exists()

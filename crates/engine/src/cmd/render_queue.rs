@@ -1008,8 +1008,8 @@ fn pre_render(s: &mut Session, p: &Value) -> Result<Value> {
 /// Composition ▸ Save Current Preview…: render the work area of the comp straight to a movie file.
 fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("render.saveCurrentPreview", "missing `path`"))?.to_string();
-    let cid = comp_id(s, p)?;
     let format = OutputFormat::from_path(&path).unwrap_or(OutputFormat::H264);
+    let cid = comp_id(s, p)?;
     let exporter = s.exporter.clone().ok_or_else(|| EngineError::Other("export is not available in this build".into()))?;
     if !exporter.formats().contains(&format) {
         return Err(EngineError::Other(format!("{} export is not available", format.label())));
@@ -1024,7 +1024,9 @@ fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
         project: &s.project,
         footage: s.footage.as_ref(),
         expr: s.expr.as_deref(),
-        accel: s.accel.as_deref(),
+        // Synchronous browser previews can render on the CPU. The async Render Queue can
+        // still use the worker's WebGPU device; this command must not block on its readbacks.
+        accel: if cfg!(target_arch = "wasm32") { None } else { s.accel.as_deref() },
         item: &item,
         path: &path,
         storage: s.storage_quota.as_deref(),
@@ -1036,8 +1038,27 @@ fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
         gpu_frames: s.prefs.memory.gpu_frames(),
         cache_budget: Some(s.export_cache_budget()),
     };
-    let r = exporter.export(&job, &mut |_, _| true).map_err(EngineError::Other)?;
-    s.toast(format!("Saved preview to {}", r.path));
+    #[cfg(target_arch = "wasm32")]
+    let r = {
+        let (r, files) = exporter.preview_files(&job).map_err(EngineError::Other)?;
+        s.services.download_preview(files).map_err(|e| {
+            let detail = format!("cannot download {}: {e}", r.path);
+            if format.is_movie() {
+                log::warn!("{detail}");
+                EngineError::Other(format!("{} The browser could not write the video file.", crate::render_queue::BROWSER_VIDEO_SAVE_FAILED))
+            } else {
+                EngineError::Other(detail)
+            }
+        })?;
+        s.toast(crate::services::DOWNLOAD_UNCONFIRMED);
+        r
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let r = {
+        let r = exporter.export(&job, &mut |_, _| true).map_err(EngineError::Other)?;
+        s.toast(format!("Saved preview to {}", r.path));
+        r
+    };
     Ok(serde_json::to_value(&r).unwrap_or_default())
 }
 

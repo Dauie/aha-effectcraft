@@ -208,6 +208,75 @@ fn render_runs_through_the_offload() {
     assert!(s.render_job.is_none() || s.render_job.as_ref().unwrap().remote.is_none());
 }
 
+fn queued_movies(names: &[&str]) -> (Session, Vec<u64>, Arc<Inbox>) {
+    let mut s = Session {
+        exporter: Some(Arc::new(crate::rq_tests::MockExporter { log: Default::default() })),
+        offload: Some(Arc::new(Hanging::default())),
+        ..Default::default()
+    };
+    s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+    for name in names {
+        s.execute("renderQueue.add", serde_json::json!({"output": format!("/tmp/{name}.mp4")})).unwrap();
+    }
+    Arc::make_mut(&mut s.project).render_prefs.notify = true;
+    let ids = s.start_render(false).unwrap();
+    let inbox = s.render_job.as_ref().unwrap().remote.as_ref().unwrap().inbox.clone();
+    s.drain_events();
+    (s, ids, inbox)
+}
+
+fn assert_render_worker_failure(s: &mut Session, expected: &str) {
+    assert!(s.render_job.is_none());
+    let events = s.drain_events();
+    let toasts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Toast { message, error } => Some((message.as_str(), *error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(toasts, [(expected, true)]);
+    assert!(events.iter().any(|event| matches!(event, Event::Frontend { command, params }
+        if command == "renderQueue.notify" && params["error"] == true && params["message"] == expected)));
+}
+
+#[test]
+fn worker_start_failure_finishes_every_queued_movie() {
+    let (mut s, _, inbox) = queued_movies(&["first", "second"]);
+    let reason = "the browser blocked the render worker";
+    inbox.push(WorkerReply::Failed { error: reason.into() });
+    inbox.push(WorkerReply::Done);
+    assert!(s.poll_render());
+    assert!(s.project.render_queue.iter().all(|item| item.status == RenderStatus::Failed(reason.into()) && item.last_output.is_none()));
+    assert_render_worker_failure(&mut s, &format!("Rendered 0 item(s); 2 failed: {reason}"));
+}
+
+#[test]
+fn worker_failure_between_progress_samples_uses_item_replies() {
+    let (mut s, ids, inbox) = queued_movies(&["first", "second", "third"]);
+    let (a, b) = (ids[0], ids[1]);
+    inbox.push(WorkerReply::Item { update: ItemUpdate::Started { id: a, unix: 1 } });
+    inbox.push(WorkerReply::Render { state: JobState { current: Some(a), items_total: 3, ..Default::default() } });
+    let receipt = "/tmp/first.mp4";
+    inbox.push(WorkerReply::Item {
+        update: ItemUpdate::Finished { id: a, status: RenderStatus::Done, seconds: 1.0, output: Some(receipt.into()), timing: None },
+    });
+    assert!(s.poll_render()); // A's result has left the inbox and the pending updates.
+    inbox.push(WorkerReply::Item { update: ItemUpdate::Started { id: b, unix: 2 } });
+    let reason = "render worker exited";
+    inbox.push(WorkerReply::Failed { error: reason.into() });
+    inbox.push(WorkerReply::Failed { error: "a second error callback".into() });
+    inbox.push(WorkerReply::Done);
+    assert!(s.poll_render());
+    let queue = &s.project.render_queue;
+    assert_eq!(queue[0].status, RenderStatus::Done);
+    assert_eq!(queue[0].last_output.as_deref(), Some(receipt));
+    assert_eq!(queue[1].status, RenderStatus::Failed(reason.into()));
+    assert_eq!(queue[2].status, RenderStatus::Failed(reason.into()));
+    assert_eq!(s.last_render_outcome().unwrap().id, b);
+    assert_render_worker_failure(&mut s, &format!("Rendered 1 item(s); 2 failed: {reason}"));
+}
+
 /// Runs jobs in a session sharing `footage` (the synthetic clip of the tracking tests).
 struct InlineWith(Arc<dyn effectcraft_render::FootageSource>);
 impl Offload for InlineWith {

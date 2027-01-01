@@ -19,6 +19,8 @@ use crate::store::FileKind;
 extern "C" {
     #[wasm_bindgen(js_name = storePersist)]
     fn store_persist() -> js_sys::Promise;
+    #[wasm_bindgen(js_name = storePersistAfterEdit)]
+    pub(crate) fn request_after_edit();
 }
 
 #[derive(Default)]

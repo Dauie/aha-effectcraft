@@ -67,23 +67,9 @@ pub(crate) fn restart_to_update(rt: &mut Runtime, ctx: &egui::Context, clean: bo
     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 }
 
+/// This edition never asks the original project's releases: they would install the original over it.
 pub(crate) fn check(app: &mut EffectcraftApp) {
-    // A Nightly session is replaced by ArtCraft Launcher, never by the stable release feed: a
-    // "restart to update" there would install stable over the nightly build.
-    if !crate::channel::stable_services_allowed() {
-        app.ui.status = "Updates come with the ArtCraft Launcher's Nightly channel.".into();
-        return;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        app.updates_rt.check_requested = true;
-        app.updates_rt.manual_window_open = true;
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        app.updates_rt.manual_window_open = true;
-        app.updates_rt.status_message = Some(crate::i18n::tr("Update check is not supported in the web browser.").to_string());
-    }
+    app.ui.status = "Updates come with the Aha Store.".into();
 }
 
 pub(crate) fn tick(app: &mut EffectcraftApp, ctx: &egui::Context) {

@@ -348,9 +348,9 @@ fn handle_method(app: &mut EffectcraftApp, ctx: &egui::Context, method: &str, p:
 }
 
 /// Runs `engine.execute` or `ui.menu.invoke`. `engine.execute` with a known engine command id
-/// goes through [`execute_engine`] (so a `wait: true` job can be offloaded); every other id,
-/// and every `ui.menu.invoke`, goes through the menu dispatcher. A failure is copied to the
-/// status line.
+/// goes through [`execute_engine`] (so a `wait: true` job can be offloaded), except a page
+/// command that replaces or closes the project. These, UI-only ids and `ui.menu.invoke` go
+/// through the menu dispatcher. A failure is copied to the status line.
 fn execute_command(app: &mut EffectcraftApp, ctx: &egui::Context, method: &str, p: &Value) -> Outcome {
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
@@ -358,14 +358,33 @@ fn execute_command(app: &mut EffectcraftApp, ctx: &egui::Context, method: &str, 
         return err(e);
     }
     let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+    let spec = effectcraft_engine::find_command(id);
+    #[cfg(target_arch = "wasm32")]
+    let page_uses_menu = match crate::panels::unsaved::route_page_command(id, &params) {
+        Ok(menu) => menu,
+        Err(error) => {
+            app.ui.status = error.clone();
+            return err(error);
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let page_uses_menu = false;
+    if page_uses_menu
+        && method == "engine.execute"
+        && let Some(spec) = spec
+        && let Err(error) = effectcraft_engine::cmd::check_params(spec, &params)
+    {
+        let error = error.to_string();
+        app.ui.status = error.clone();
+        return err(error);
+    }
     // Only this invocation opts in: CLI, lifecycle scripts and the inline console retain
     // their synchronous contract. Its host remembers the opt-in across successive renders.
     let previous = app.session.script_ui.yield_renders;
     app.session.script_ui.yield_renders = cfg!(not(target_arch = "wasm32")) && id == "script.run";
-    // `engine.execute` runs engine commands exactly as headless (never opens a dialog, e.g.
-    // `comp.new {}` creates a default comp); UI-only ids (`tool.*`, `view.*`, `window.*`,
-    // `playback.*` …) and `ui.menu.invoke` go through the menu dispatcher like a click.
-    let r = if (method == "engine.execute" && effectcraft_engine::find_command(id).is_some())
+    // Ordinary engine commands keep their headless defaults (e.g. `comp.new {}`). On the
+    // page project transitions use the same save question or pending-write refusal as the menu.
+    let r = if (method == "engine.execute" && spec.is_some() && !page_uses_menu)
         || (id == "renderQueue.render" && params.get("wait").and_then(Value::as_bool) == Some(true))
     {
         execute_engine(app, id, params)
@@ -841,6 +860,9 @@ fn resize(ctx: &egui::Context, p: &Value) -> Outcome {
 /// Sends the viewport close request. `force: true` marks the unsaved-changes state as
 /// quitting, so a modified project closes without the save prompt.
 fn quit(app: &mut EffectcraftApp, ctx: &egui::Context, p: &Value) -> Outcome {
+    if cfg!(target_arch = "wasm32") {
+        return err(crate::i18n::tr(effectcraft_engine::menus::BROWSER_UNAVAILABLE));
+    }
     // A modified project asks to save first unless `force: true`.
     if p.get("force").and_then(Value::as_bool).unwrap_or(false) {
         app.dialog_state.unsaved.quitting = true;

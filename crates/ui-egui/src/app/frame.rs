@@ -61,7 +61,7 @@ impl EffectcraftApp {
             if let Some(scope) = &req.agent
                 && self.agents.as_ref().is_some_and(|a| !a.still_allows(scope))
             {
-                let _ = req.reply.send(json!({"ok": false, "error": "agents may no longer use EffectCraft: the request was not run"}));
+                let _ = req.reply.send(json!({"ok": false, "error": "agents may no longer use Aha Parallax: the request was not run"}));
                 continue;
             }
             // Input another agent scope queued runs first, under its own gate: a request with other
@@ -223,7 +223,8 @@ impl EffectcraftApp {
                 }
                 effectcraft_engine::Event::Toast { message, error } => {
                     if error {
-                        let message = crate::i18n::catalog_unavailable_message(self, &message).unwrap_or(message);
+                        let message =
+                            crate::i18n::video_save_error(&message).or_else(|| crate::i18n::catalog_unavailable_message(self, &message)).unwrap_or(message);
                         self.push_error_toast(crate::ErrorToast::new([message.as_str()], None));
                     } else {
                         self.toast = Some((message, self.now));

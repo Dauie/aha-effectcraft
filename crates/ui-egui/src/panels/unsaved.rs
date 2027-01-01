@@ -2,7 +2,7 @@
 //! window, File ▸ New Project / Open / Open Recent / Close Project / Revert, the demo project, a
 //! Home template) first ask to save a modified project. Save saves (asking for a path when the
 //! project is untitled) and continues; Don't Save continues; Cancel keeps the project open.
-//! Revert only asks to discard. Agents running commands with `engine.execute` are never asked.
+//! Revert only asks to discard. Desktop `engine.execute` does not ask; page commands use the menu guard.
 //!
 //! Automation ids: `dialog.unsaved.save`, `dialog.unsaved.dontSave` (Revert: `dialog.unsaved.revert`),
 //! `dialog.unsaved.cancel`. Enter answers Save, Cmd+Backspace (Ctrl elsewhere) Don't Save and, in
@@ -27,6 +27,32 @@ const CLOSING: &[&str] = &[
     "file.runShutdownScripts",
 ];
 
+/// The page and menus use the same list of commands that need a project decision. A batch
+/// executes engine steps directly, so these commands must be requested separately.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn route_page_command(id: &str, params: &Value) -> Result<bool, String> {
+    if id == "engine.batch"
+        && let Some(steps) = params["steps"].as_array()
+        && let Some(step) =
+            steps.iter().filter_map(|step| step.get("command").or_else(|| step.get("id")).and_then(Value::as_str)).find(|id| CLOSING.contains(id))
+    {
+        return Err(format!("Run {step} outside the batch; it can replace or close the project."));
+    }
+    Ok(CLOSING.contains(&id))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub const SAVE_IN_PROGRESS: &str = "A project save is already in progress.";
+
+/// Even a clean project must stay open until its browser write returns.
+#[cfg(target_arch = "wasm32")]
+pub fn check_pending_write(app: &EffectcraftApp, id: &str) -> Result<(), String> {
+    if app.hooks.browser_project_save_pending && (CLOSING.contains(&id) || id == "app.quit") {
+        return Err(SAVE_IN_PROGRESS.into());
+    }
+    Ok(())
+}
+
 /// The command waiting on the prompt, and whether the user already answered it.
 #[derive(Clone, Debug, Default)]
 pub struct Pending {
@@ -40,6 +66,11 @@ pub struct Pending {
 /// Whether `id` needs the prompt first. When it does, the prompt opens holding the command and
 /// the caller must not run it (it runs once the user answers).
 pub fn guard(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if let Err(error) = check_pending_write(app, id) {
+        app.ui.status = error;
+        return true;
+    }
     if !CLOSING.contains(&id) || std::mem::take(&mut app.dialog_state.unsaved.answered) {
         return false;
     }
@@ -50,9 +81,68 @@ fn ask(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
     if !app.session.is_dirty() {
         return false;
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        app.hooks.dropped_project = None;
+    }
     app.dialog_state.unsaved.command = Some((id.to_string(), params.clone()));
     app.dialog = Some(Dialog::UnsavedChanges);
     true
+}
+
+/// A menu pick owns a single discard decision for the project and revision at launch.
+/// It cannot authorize other Open requests or a later edit.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct OpenVersion {
+    pub epoch: u64,
+    revision: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl OpenVersion {
+    pub fn of(app: &EffectcraftApp) -> Self {
+        Self { epoch: app.session.script_ui.project_epoch, revision: app.session.revision }
+    }
+}
+
+/// Run a browser Open request only after the ordinary save/discard decision. The captured
+/// file is not shared with the file table, and Cancel drops the entire request. The callback
+/// knows whether a confirmed Save preceded it (a File snapshot may now be stale).
+#[cfg(target_arch = "wasm32")]
+pub fn open_after_consent(app: &mut EffectcraftApp, consent: Option<OpenVersion>, open: impl FnOnce(&mut EffectcraftApp, bool) + 'static) {
+    dismiss_replaced_question(app);
+    if let Err(error) = check_pending_write(app, "file.open") {
+        app.ui.status = error;
+    } else if app.dialog_state.unsaved.command.is_some() {
+        app.ui.status = "Answer the save prompt before opening another project.".into();
+    } else if consent != Some(OpenVersion::of(app)) && ask(app, "file.open", &json!({})) {
+        app.hooks.dropped_project = Some((app.session.script_ui.project_epoch, Box::new(open)));
+    } else {
+        open(app, false);
+    }
+}
+
+/// A page command can replace this dialog. Drop the guarded operation and its intake reply
+/// exactly as a Cancel would; an answer from a later dialog must not reach this operation.
+#[cfg(target_arch = "wasm32")]
+pub fn dismiss_replaced_question(app: &mut EffectcraftApp) {
+    if app.dialog != Some(Dialog::UnsavedChanges) && app.dialog_state.unsaved.command.take().is_some() {
+        app.hooks.dropped_project = None;
+    }
+}
+
+/// Apply the decision to this one chooser, not to the project or to other Open commands.
+#[cfg(target_arch = "wasm32")]
+fn open_with_consent(app: &mut EffectcraftApp, id: &str, params: &Value, saved: bool) -> bool {
+    if id != "file.open" || params.get("path").is_some() {
+        return false;
+    }
+    if let Some(open) = app.hooks.browser_open_project {
+        open(app, Some(OpenVersion::of(app)), saved);
+        return true;
+    }
+    false
 }
 
 /// The root window's close decision, which the runtime's close path (`crate::framework`, `close_path`) asks when the
@@ -61,6 +151,11 @@ fn ask(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
 /// finishes it a new close is asked about as usual); a modified project holds it while the Unsaved Changes prompt
 /// asks. On macOS a close that nothing holds quits through the platform (the runtime's close path).
 pub fn close_decision(app: &mut EffectcraftApp) -> craft_ui::shell::embed::CloseDecision {
+    #[cfg(target_arch = "wasm32")]
+    if let Err(error) = check_pending_write(app, "app.quit") {
+        app.ui.status = error;
+        return crate::framework::decide(false);
+    }
     if app.device_lost_close.is_some() {
         return crate::framework::decide(true);
     }
@@ -86,7 +181,7 @@ pub fn project_name(app: &EffectcraftApp) -> String {
 }
 
 /// The window title: the project's path (or name) and `*` while it has unsaved changes, under the
-/// channel's own product name (`EffectCraft`, or `EffectCraft Nightly`).
+/// channel's own product name (`Aha Parallax`, or `Aha Parallax Nightly`).
 pub fn window_title(app: &EffectcraftApp) -> String {
     let doc = app.session.path.clone().unwrap_or_else(|| project_name(app));
     title_for(crate::channel::name_for(crate::channel::identity()), &doc, app.session.is_dirty())
@@ -111,6 +206,10 @@ enum Answer {
 
 pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     if app.dialog_state.unsaved.command.is_none() {
+        #[cfg(target_arch = "wasm32")]
+        {
+            app.hooks.dropped_project = None;
+        }
         app.dialog = None;
         return;
     }
@@ -172,8 +271,47 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
 }
 
 fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
+    #[cfg(target_arch = "wasm32")]
+    if app.hooks.browser_project_save_pending && !matches!(a, Answer::Cancel) {
+        app.ui.status = SAVE_IN_PROGRESS.into();
+        return;
+    }
     app.dialog = None;
     let Some((id, params)) = app.dialog_state.unsaved.command.take() else { return };
+    #[cfg(target_arch = "wasm32")]
+    let drop_open = app.hooks.dropped_project.take();
+    #[cfg(target_arch = "wasm32")]
+    if drop_open.as_ref().is_some_and(|(epoch, _)| *epoch != app.session.script_ui.project_epoch) {
+        app.ui.status = "The project changed while Open was pending. Choose the files again.".into();
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let saved = matches!(a, Answer::Save);
+    let finish = move |app: &mut EffectcraftApp, ctx: &egui::Context| {
+        if id == "app.quit" {
+            app.dialog_state.unsaved.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((_, open)) = drop_open {
+            open(app, saved);
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if open_with_consent(app, &id, &params, saved) {
+            return;
+        }
+        app.dialog_state.unsaved.answered = true;
+        let before = (app.session.path.clone(), app.session.revision);
+        if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
+            app.ui.status = e;
+        }
+        // Leave Home once something opened from it (not when its file dialog was cancelled).
+        if (app.session.path.clone(), app.session.revision) != before {
+            app.ui.start_screen = false;
+        }
+    };
     match a {
         Answer::Cancel => return,
         Answer::Save => {
@@ -182,26 +320,19 @@ fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
                 app.ui.status = e;
                 return;
             }
+            #[cfg(target_arch = "wasm32")]
+            if app.hooks.browser_project_save_pending {
+                let ctx = ctx.clone();
+                app.hooks.after_browser_project_save = Some(Box::new(move |app| finish(app, &ctx)));
+                return;
+            }
             if app.session.is_dirty() {
                 return;
             }
         }
         Answer::Discard => {}
     }
-    if id == "app.quit" {
-        app.dialog_state.unsaved.quitting = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        return;
-    }
-    app.dialog_state.unsaved.answered = true;
-    let before = (app.session.path.clone(), app.session.revision);
-    if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
-        app.ui.status = e;
-    }
-    // Leave Home once something opened from it (not when its file dialog was cancelled).
-    if (app.session.path.clone(), app.session.revision) != before {
-        app.ui.start_screen = false;
-    }
+    finish(app, ctx);
 }
 
 #[cfg(test)]
@@ -269,9 +400,9 @@ mod tests {
         modified(&mut app);
         assert!(window_title(&app).ends_with("Untitled Project.ecproj *"), "{}", window_title(&app));
         // The channel's own name leads the title, in both its clean and dirty form.
-        assert_eq!(title_for("EffectCraft Nightly", "Shot.ecproj", false), "EffectCraft Nightly - Shot.ecproj");
-        assert_eq!(title_for("EffectCraft Nightly", "Shot.ecproj", true), "EffectCraft Nightly - Shot.ecproj *");
-        assert_eq!(title_for("EffectCraft", "Shot.ecproj", false), "EffectCraft - Shot.ecproj");
+        assert_eq!(title_for("Aha Parallax Nightly", "Shot.ecproj", false), "Aha Parallax Nightly - Shot.ecproj");
+        assert_eq!(title_for("Aha Parallax Nightly", "Shot.ecproj", true), "Aha Parallax Nightly - Shot.ecproj *");
+        assert_eq!(title_for("Aha Parallax", "Shot.ecproj", false), "Aha Parallax - Shot.ecproj");
         let r = crate::menus::invoke(&mut app, &ctx, "file.newProject", json!({})).unwrap();
         assert_eq!(r, json!({"dialog": "unsavedChanges"}));
         assert_eq!(app.dialog, Some(Dialog::UnsavedChanges));

@@ -8,18 +8,30 @@
 // comp in the viewer (screenshot, viewer pixels), `render.frame` through `window.effectcraft`,
 // Render Queue GIF and PNG-sequence (.zip) exports (downloads), a background Render Queue job in
 // a Web Worker while the page stays responsive (event-loop gaps measured), audio (the
-// AudioContext starts on a user gesture; preview playback feeds it), File ▸ Save As (download),
+// AudioContext starts on a user gesture; preview playback feeds it), File ▸ Save As (picker receipt),
 // re-opening the saved project through `effectcraft.addFile`, persistence across a reload (the
 // session, imported media, settings, a project saved to browser storage, Open Recent) and an
 // offline reload through the service worker; M13.24: GPU frame workers, the storage manager and
 // the disk cache; M13.30: GPU job workers (Render Queue frames and an analysis's input frames on
 // the worker's WebGPU device, in passes) and layer buffers in the disk cache. Prints a JSON
 // report; exits non-zero on failure.
-// `--headed` shows the browser.
+// `--headed` shows the browser. `--script-waiting-limit` runs only the real 512 MiB limit case.
+// `--leave-flush` runs only the idle startup leave-guard regression on a fresh OPFS origin.
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { checkBrowserSaveReceipt, checkSaveCancel } from "./save-cancel.mjs";
+import { checkMediaBrowserProjectCollisions, checkProjectIntake, checkProjectTemplateControls } from "./project-intake.mjs";
+import { checkBrowserCommands, checkMemoryScriptSave, checkRenderOutputCollisions } from "./browser-commands.mjs";
+import { checkJointSave } from "./joint-save.mjs";
+import { checkHeldIntake } from "./held-intake.mjs";
+import { checkScriptSaveOrder } from "./script-save-order.mjs";
+import { checkSnapshotRecovery } from "./snapshot-recovery.mjs";
+import { checkLatePickedReceipt, checkScriptPathsAndBacklog } from "./final-receipts.mjs";
+import { checkInPlaceScriptName, checkRefusedScriptDestination, checkScriptDestinations } from "./script-destinations.mjs";
+import { checkScriptWaitingLimit } from "./script-waiting-limit.mjs";
+import { checkLeaveFlush, holdStartupFlush } from "./leave-flush.mjs";
 
 const arg = (k, d) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -30,6 +42,7 @@ const out = arg("out", join(tmpdir(), "effectcraft-web-smoke"));
 const chrome = arg("chrome", process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
 const port = Number(arg("port", "9334"));
 const headless = !process.argv.includes("--headed");
+const leaveFlush = process.argv.includes("--leave-flush");
 mkdirSync(out, { recursive: true });
 const downloads = join(out, "downloads");
 mkdirSync(downloads, { recursive: true });
@@ -137,20 +150,27 @@ async function waitDownload(pred, ms = 120000) {
 
 const report = { url, steps: {} };
 let failed = false;
-try {
+async function start() {
   await connect();
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads }).catch(() => {});
   await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
+  const entry = new URL(url);
+  if (leaveFlush) {
+    entry.search = "?empty";
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${holdStartupFlush.toString()})();` });
+  }
   const t0 = Date.now();
-  await send("Page.navigate", { url });
+  await send("Page.navigate", { url: entry.href });
   report.load = await ready();
   report.load.wallMs = Date.now() - t0;
   report.info = await js("effectcraft.info()");
   // Storage: OPFS where the browser writes it (Chrome does), else IndexedDB.
   check(["opfs", "indexeddb"].includes(report.info.storage?.backend), `storage backend ${JSON.stringify(report.info.storage)}`);
+}
 
+async function smoke() {
   // The demo comp in the viewer: wait for the first viewer frame (renderMs > 0).
   const ms = await until("effectcraft.inspect().then(i => i.renderMs > 0)", 120000, 500);
   await sleep(1500);
@@ -432,12 +452,76 @@ try {
   check(au.played > 0, "audio clock advancing");
   check(Math.max(...(pb.levelsDb || [-99])) > -20, `meters (${JSON.stringify(pb.levelsDb)})`);
 
-  // Save As → .ecproj download; reopen it.
-  await js(`effectcraft.execute("file.saveAs", {path: "/smoke.ecproj"})`);
-  const proj = await waitDownload((n) => n.endsWith(".ecproj"));
+  report.steps.saveCancel = await checkSaveCancel(js);
+  report.steps.browserSaveReceipt = await checkBrowserSaveReceipt(js);
+
+  // Save As into an empty disk directory with a basename that browser storage already uses.
+  const proj = await js(`(async () => {
+    const existing = "/smoke (1).ecproj";
+    await effectcraft.saveToBrowser(existing);
+    const a = effectcraft.readFile(existing);
+    const working = await effectcraft.addFile(new File([a], "smoke-working.ecproj"));
+    const b = await effectcraft.execute("project.summary", {});
+    if (b.path !== working || b.path === existing) throw new Error("did not open a distinct project");
+    await effectcraft.execute("layer.newSolid", {name: "Project B, not the stored original"});
+    const unaltered = () => {
+      const bytes = effectcraft.readFile(existing);
+      return bytes?.length === a.length && bytes.every((byte, i) => byte === a[i]);
+    };
+    const original = Object.getOwnPropertyDescriptor(window, "showSaveFilePicker");
+    let picks = 0, closes = 0, bytes = 0, release;
+    const handle = {name: "smoke (1).ecproj", isSameEntry: async (file) => file === handle,
+      createWritable: async () => ({write: async (data) => {bytes = data.byteLength;}, close: async () => {
+        if (closes === 1) await new Promise((resolve) => {release = resolve;});
+        closes++;
+      }})};
+    Object.defineProperty(window, "showSaveFilePicker", {configurable: true, writable: true, value: async () => {picks++; return handle;}});
+    try {
+      const saved = await effectcraft.execute("file.saveAs", {path: "/smoke.ecproj"});
+      const firstIntact = unaltered();
+      const clean = !(await effectcraft.execute("project.summary", {})).dirty;
+      const writing = effectcraft.execute("file.save", {});
+      for (let i = 0; i < 200 && !release; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!release) throw new Error("the retained handle was not written");
+      const leave = new Event("beforeunload", {cancelable: true});
+      window.dispatchEvent(leave);
+      const blocked = [];
+      for (const [command, params] of [["file.newProject", {}], ["file.open", {path: saved.path}]]) {
+        try { await effectcraft.execute(command, params); }
+        catch (e) { if (String(e) === "A project save is already in progress.") blocked.push(command); }
+      }
+      const closeWaited = (await effectcraft.execute("file.closeProject", {})).waitingForSave;
+      await effectcraft.execute("layer.newSolid", {name: "Edited during the write"});
+      release();
+      const second = await writing;
+      const dirtyAfterWrite = (await effectcraft.execute("project.summary", {})).dirty;
+      const cancel = "dialog.unsaved.cancel";
+      let asked = false;
+      for (let i = 0; i < 150 && !asked; i++) {
+        asked = (await effectcraft.request("ui.elements", {prefix: cancel})).some(e => e.id === cancel);
+        if (!asked) await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      if (!asked) throw new Error("waiting Close did not ask after a newer edit");
+      await effectcraft.request("ui.click", {id: cancel});
+      const third = await effectcraft.execute("file.save", {});
+      return {path: saved.path, name: saved.name, picks, closes, bytes, clean, warned: leave.defaultPrevented, blocked, closeWaited, dirtyAfterWrite,
+        firstIntact, stillIntact: unaltered(), sameMirror: second.path === saved.path && third.path === saved.path,
+        dirty: (await effectcraft.execute("project.summary", {})).dirty};
+    } finally {
+      release?.();
+      if (original) Object.defineProperty(window, "showSaveFilePicker", original);
+      else delete window.showSaveFilePicker;
+    }
+  })()`);
+  check(proj.name === "smoke (1).ecproj" && proj.picks === 1 && proj.closes === 3 && proj.bytes > 0 && !proj.dirty,
+    `the same picked name is reused without a second picker: ${JSON.stringify(proj)}`);
+  check(proj.path === "/smoke (1) (2).ecproj" && proj.sameMirror && proj.firstIntact && proj.stillIntact,
+    `disk Save As and repeat Save cannot overwrite an unrelated browser-stored project: ${JSON.stringify(proj)}`);
+  check(proj.clean && proj.warned && proj.blocked.length === 2 && proj.closeWaited && proj.dirtyAfterWrite,
+    `the pending write holds the clean project open and keeps later edits dirty: ${JSON.stringify(proj)}`);
   report.steps.save = proj;
   await js(`effectcraft.execute("file.newProject", {})`);
-  const opened = await js(`(async () => { const d = effectcraft.readFile("/smoke.ecproj"); const p = await effectcraft.addFile(new File([d], "smoke-copy.ecproj")); await new Promise(r => setTimeout(r, 800)); return {path: p, files: effectcraft.files()}; })()`);
+  const opened = await js(`(async () => { const d = effectcraft.readFile(${JSON.stringify(proj.path)}); const p = await effectcraft.addFile(new File([d], "smoke-copy.ecproj")); await new Promise(r => setTimeout(r, 800)); return {path: p, files: effectcraft.files()}; })()`);
   const comps = await js(`effectcraft.inspect().then(i => i.activeComp)`);
   if (!comps) throw new Error("reopened project has no active comp");
   report.steps.reopen = { ...opened, activeComp: comps };
@@ -488,6 +572,7 @@ try {
   })()`);
   check(stored.after.writes >= stored.writesBefore + diskTimes.length, `frames written to the disk cache: ${JSON.stringify(stored)}`);
   check(stored.after.layers > 0 && stored.after.layerWrites > 0, `layer buffers written to the disk cache: ${JSON.stringify(stored.after)}`);
+  report.steps.renderOutputCollisions = await checkRenderOutputCollisions(js);
   await sleep(1500); // the session snapshot is taken at most every second
   await js("effectcraft.flush()");
   const before = await js("effectcraft.listStored()");
@@ -505,6 +590,18 @@ try {
   check(info2.restored, "session restored after reload");
   check(layers.includes("Persisted Solid") && layers.includes("Unsaved Solid"), `layers after reload: ${layers}`);
   check(paths.includes("/tone.wav") && paths.includes("/persist-test.ecproj"), `stored files: ${paths}`);
+  const originals = await js(`(() => {
+    const original = effectcraft.readFile('/tone.wav');
+    return ${JSON.stringify(report.steps.renderOutputCollisions.names)}.every(name => {
+      const bytes = effectcraft.readFile('/' + name);
+      return bytes?.length === original.length && bytes.every((byte, i) => byte === original[i]);
+    });
+  })()`);
+  check(originals, 'preview and queue downloads must leave the original clips intact after flush and reload');
+  const queuedDownload = await waitDownload(name => name === "Queued Collision.wav");
+  const queuedBytes = readFileSync(join(downloads, queuedDownload.name));
+  check(queuedBytes.length > 44 && queuedBytes.subarray(0, 4).toString() === "RIFF", "the queue's original-name download is intact after reload");
+  report.steps.renderOutputCollisions.queuedDownload = queuedDownload;
   check(recentItems === 7, `setting after reload: ${recentItems}`);
   check(rec.recentProjects[0] === "/persist-test.ecproj", `recent projects: ${rec.recentProjects}`);
   // The disk cache survived the reload: the same frames come from it, not from a render.
@@ -549,7 +646,11 @@ try {
   const afterClear = await js(`effectcraft.execute("cache.diskStats", {})`);
   dcr.cleared = { cleared, afterClear };
   check(cleared.entries >= diskTimes.length && afterClear.entries === 0, `storage.clear diskCache: ${JSON.stringify(dcr.cleared)}`);
-  await js(`effectcraft.execute("file.openRecent", {index: 0})`);
+  const recentOpen = await js(`effectcraft.execute("file.openRecent", {index: 0})`);
+  check(recentOpen.dialog === "unsavedChanges", "page Open Recent asks about the restored unsaved edits");
+  await until(`effectcraft.request("ui.elements", {prefix: "dialog.unsaved.dontSave"}).then(rows => rows.some(row => row.id === "dialog.unsaved.dontSave"))`);
+  await js(`effectcraft.request("ui.click", {id: "dialog.unsaved.dontSave"})`);
+  await until(`effectcraft.execute("project.summary").then(project => !project.dirty)`);
   const reopened = await js(`effectcraft.execute("comp.info", {}).then(c => c.layers.map(l => l.name))`);
   check(reopened.includes("Persisted Solid") && !reopened.includes("Unsaved Solid"), `Open Recent: ${reopened}`);
   // The imported tone is still in the project and decodes from storage after the reload.
@@ -557,26 +658,52 @@ try {
   check(tone === "ok", `tone.wav after reload: ${tone}`);
   report.steps.persistence.openRecent = reopened;
 
-  // PWA: manifest, service worker in control, and an offline reload.
-  const pwa = await js(`(async () => {
-    const m = await (await fetch("manifest.webmanifest")).json();
-    const reg = await navigator.serviceWorker.getRegistration();
-    const keys = await caches.keys();
-    const cached = keys.length ? (await (await caches.open(keys[0])).keys()).length : 0;
-    return {manifest: m.name, icons: m.icons.length, display: m.display, sw: !!(reg && reg.active), controlled: !!navigator.serviceWorker.controller, caches: keys, cached};
-  })()`);
-  check(pwa.sw && pwa.cached > 4, `service worker: ${JSON.stringify(pwa)}`);
-  await send("Network.enable", {});
-  await send("Network.emulateNetworkConditions", { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  await send("Page.reload", {});
-  await sleep(500);
-  const offline = await ready();
-  const info3 = await js("effectcraft.info()");
-  await send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  report.steps.pwa = { ...pwa, offlineLoad: offline, offlineControlled: info3.serviceWorker, crossOriginIsolated: info3.crossOriginIsolated };
-  check(info3.serviceWorker, "offline reload served by the service worker");
-  check(info3.crossOriginIsolated, "cross-origin isolated under the service worker");
-  report.steps.final2 = { screenshot: await shot("03-offline") };
+  // The host adds the manifest and any worker for offline use; the build brings none.
+  const own = await js(`(async () => ({
+    manifest: (await fetch("manifest.webmanifest")).status,
+    workers: (await navigator.serviceWorker.getRegistrations()).length,
+    isolated: self.crossOriginIsolated,
+  }))()`);
+  check(own.manifest === 404 && own.workers === 0, `no manifest or service worker of its own: ${JSON.stringify(own)}`);
+  check(own.isolated, "cross-origin isolated with the server's headers");
+  report.steps.final2 = { ...own, screenshot: await shot("03-final") };
+  report.steps.projectTemplateControls = await checkProjectTemplateControls(js);
+  report.steps.mediaBrowserProjectCollisions = await checkMediaBrowserProjectCollisions(js);
+  report.steps.projectIntake = await checkProjectIntake(js);
+  report.steps.browserCommands = await checkBrowserCommands(js);
+  const copy = await waitDownload(name => name === "Browser Command Copy.ecproj");
+  check(JSON.parse(readFileSync(join(downloads, copy.name), "utf8")), "Save a Copy wrote a readable project file");
+  report.steps.jointSave = await checkJointSave(js);
+  // Leave the preceding case's dirty witness intact through its own assertions, then park it.
+  await js(`effectcraft.saveToBrowser('/Smoke before intake.ecproj')`);
+  report.steps.heldIntake = await checkHeldIntake(js);
+  report.steps.normalUse = await checkScriptSaveOrder(js);
+  report.steps.latePickedReceipt = await checkLatePickedReceipt(js);
+  await js(`effectcraft.saveToBrowser()`);
+  report.steps.scriptPathsAndBacklog = await checkScriptPathsAndBacklog(js);
+  report.steps.scriptDestinations = await checkScriptDestinations(js);
+  report.steps.inPlaceScriptName = await checkInPlaceScriptName(js);
+  report.steps.refusedScriptDestination = await checkRefusedScriptDestination(js);
+  report.steps.snapshotRecovery = await checkSnapshotRecovery(js, async () => {
+    await js(`window.recoveryTestOldDocument = true`);
+    await send("Page.reload", {});
+    await until(`window.recoveryTestOldDocument !== true`);
+    await ready();
+  });
+  await js(`effectcraft.saveToBrowser('/Smoke recovered work.ecproj')`);
+  const memoryUrl = new URL(url);
+  memoryUrl.searchParams.set("storage", "memory");
+  await send("Page.navigate", { url: memoryUrl.href });
+  await until(`location.href === ${JSON.stringify(memoryUrl.href)}`);
+  await ready();
+  report.steps.memoryScriptSave = await checkMemoryScriptSave(js);
+}
+
+try {
+  await start();
+  if (leaveFlush) report.steps.leaveFlush = await checkLeaveFlush(js);
+  else if (process.argv.includes("--script-waiting-limit")) report.steps.scriptWaitingLimit = await checkScriptWaitingLimit(js);
+  else await smoke();
 } catch (e) {
   failed = true;
   report.error = String(e?.stack || e);

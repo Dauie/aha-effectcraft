@@ -43,7 +43,7 @@ const PANELS_FOLDER: &str = "ScriptUI Panels";
 /// Subfolders of Scripts that hold scripts the app runs itself (panels; launch and quit, as in
 /// After Effects): never listed as File ▸ Scripts submenus.
 const RESERVED_FOLDERS: [&str; 3] = [PANELS_FOLDER, "Startup", "Shutdown"];
-/// The ScriptUI panels open when EffectCraft last quit (settings store), reopened at launch.
+/// The ScriptUI panels open when Aha Parallax last quit (settings store), reopened at launch.
 pub const OPEN_PANELS_FILE: &str = "scriptui_panels.json";
 /// Scripts' `app.settings` in the settings store: `{section: {key: value}}`, as After Effects
 /// keeps them in its preferences.
@@ -301,7 +301,7 @@ pub(crate) fn open_panel_names(s: &Session) -> Vec<String> {
     s.script_ui.windows.iter().filter(|w| w.kind == scriptui::WindowKind::Panel).map(|w| w.script.clone()).collect()
 }
 
-/// The panels open when EffectCraft last quit (`{"open": [names]}`); a missing or unreadable
+/// The panels open when Aha Parallax last quit (`{"open": [names]}`); a missing or unreadable
 /// file is none.
 fn remembered_panels(s: &Session) -> Vec<String> {
     let text = s.config.as_ref().and_then(|c| c.read(OPEN_PANELS_FILE)).unwrap_or_default();
@@ -511,7 +511,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Restore ScriptUI Panels",
             [],
             None,
-            "{} → reopens the ScriptUI panels open when EffectCraft last quit (frontends call it at launch) → {opened: [name], failed: [{name, error}]}",
+            "{} → reopens the ScriptUI panels open when Aha Parallax last quit (frontends call it at launch) → {opened: [name], failed: [{name, error}]}",
             always,
             restore_panels
         ),

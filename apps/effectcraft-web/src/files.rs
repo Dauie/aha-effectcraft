@@ -13,7 +13,7 @@ use effectcraft_engine::project::Footage;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
-use crate::store::Store;
+use crate::store::{Outputs, Store};
 
 /// The page's store (each worker has its own, unpersisted).
 pub static STORE: LazyLock<Arc<Store>> = LazyLock::new(|| {
@@ -22,10 +22,7 @@ pub static STORE: LazyLock<Arc<Store>> = LazyLock::new(|| {
     s
 });
 /// Render outputs written since the last [`flush_downloads`].
-static OUTPUTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// Saves that write to browser storage only (no download): `api.saveToBrowser`.
-static QUIET: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
+static OUTPUTS: Mutex<Outputs> = Mutex::new(Outputs::new());
 /// Store a file in the table (persisted).
 pub fn put(path: &str, data: Arc<[u8]>) {
     STORE.put_file(path, data, true);
@@ -46,16 +43,11 @@ pub fn list() -> Vec<(String, usize)> {
     STORE.files().into_iter().map(|(p, n, _, _)| (p, n)).collect()
 }
 
-/// The next write of `path` goes to browser storage only (no download).
-pub fn save_quietly(path: &str) {
-    QUIET.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_string());
-}
-
 /// A rendered file (from the page's exporter or a worker): kept in the table unpersisted and
 /// downloaded at the next [`flush_downloads`].
 pub fn add_output(path: &str, data: Arc<[u8]>) {
-    STORE.put_file(path, data, false);
-    OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_string());
+    STORE.put_render_output(path, data.clone());
+    OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).add(path, data);
 }
 
 /// The table path for a picked/dropped file name.
@@ -65,7 +57,7 @@ pub fn path_for(name: &str) -> String {
 }
 
 fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("effectcraft-output")
+    path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("aha-parallax-output")
 }
 
 fn mime(name: &str) -> &'static str {
@@ -108,7 +100,7 @@ pub fn download(name: &str, data: &[u8]) -> Result<(), JsValue> {
 }
 
 /// Engine file access (projects): reads from the table; writes go to the table (persisted) and
-/// download, except [`save_quietly`] saves.
+/// download. `saveToBrowser` uses the table directly and waits for its durable receipt.
 pub struct WebServices;
 
 impl Services for WebServices {
@@ -128,16 +120,45 @@ impl Services for WebServices {
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         put(path, data.into());
-        let quiet = {
-            let mut q = QUIET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let n = q.len();
-            q.retain(|p| p != path);
-            q.len() != n
-        };
-        if quiet || crate::is_worker() {
+        if crate::is_worker() {
             return Ok(());
         }
+        download(file_name(path), data).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))?;
+        // Browser snapshots and auto-saves don't use the project download path.
+        if std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ecproj") || ext.eq_ignore_ascii_case("ecprojx")) {
+            crate::storage::request_after_edit();
+        }
+        Ok(())
+    }
+    fn write_script_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        let result = self.write_file(path, data);
+        STORE.note_script_file_write(path);
+        result
+    }
+    fn begin_script_project_save(&self, destination: effectcraft_engine::BrowserScriptDestination<'_>) -> std::io::Result<()> {
+        crate::project_save::begin_script_save(destination)
+    }
+    fn browser_script_project_path(&self, path: &str, stored: bool) -> (String, Option<u64>) {
+        if !stored && let Some((actual, version)) = STORE.script_project_target(path) {
+            return (actual, Some(version));
+        }
+        (crate::store::script_project_path(path), None)
+    }
+    fn stage_script_project(&self, save: effectcraft_engine::BrowserScriptSave<'_>) -> std::io::Result<(String, u64)> {
+        crate::project_save::stage_script(save)
+    }
+    fn browser_project_entry(&self, path: &str) -> Option<(u64, bool)> {
+        STORE.project_entry(path)
+    }
+    fn download_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         download(file_name(path), data).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))
+    }
+    fn download_preview(&self, files: Vec<(String, Vec<u8>)>) -> std::io::Result<()> {
+        let files = files.into_iter().map(|(path, bytes)| (file_name(&path).to_owned(), Arc::from(bytes))).collect::<Vec<_>>();
+        download_outputs(&files).map_err(|e| std::io::Error::other(format!("download failed: {e:?}")))
+    }
+    fn post_render_source(&self, path: &str, sequence: bool) -> Result<String, String> {
+        STORE.post_render_source(path, sequence)
     }
     fn store_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         put(path, data.into());
@@ -195,25 +216,30 @@ pub fn export_sink() -> Arc<effectcraft_export::Sink> {
     Arc::new(|path: &str, data: Vec<u8>| add_output(path, data.into()))
 }
 
-/// Download the render outputs written since the last call.
-pub fn flush_downloads() {
-    let paths = std::mem::take(&mut *OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    let mut out: Vec<(String, Arc<[u8]>)> = paths.into_iter().filter_map(|p| get(&p).map(|d| (file_name(&p).to_string(), d))).collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out.dedup_by(|a, b| a.0 == b.0);
-    let r = match out.len() {
-        0 => return,
-        1 => download(&out[0].0, &out[0].1),
-        n => {
-            let first = &out[0].0;
-            let stem = first.rsplit_once('.').map_or(first.as_str(), |(s, _)| s).trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
-            let stem = if stem.is_empty() { "render" } else { stem };
-            log::info!("render: {n} files → {stem}.zip");
-            download(&format!("{stem}.zip"), &zip_store(&out))
-        }
-    };
+/// Whether render outputs still wait for their download.
+pub fn outputs_waiting() -> bool {
+    !OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
+}
+
+/// Download the render outputs written since the last call, once no render is running.
+pub fn flush_downloads(rendering: bool) {
+    let out = OUTPUTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take(rendering);
+    let r = download_outputs(&out);
     if let Err(e) = r {
         log::warn!("download failed: {e:?}");
+    }
+}
+
+fn download_outputs(out: &[(String, Arc<[u8]>)]) -> Result<(), JsValue> {
+    match out {
+        [] => Ok(()),
+        [(name, bytes)] => download(name, bytes),
+        [(first, _), ..] => {
+            let stem = first.rsplit_once('.').map_or(first.as_str(), |(s, _)| s).trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+            let stem = if stem.is_empty() { "render" } else { stem };
+            log::info!("render: {} files → {stem}.zip", out.len());
+            download(&format!("{stem}.zip"), &zip_store(out))
+        }
     }
 }
 
@@ -260,8 +286,13 @@ pub fn zip_store(entries: &[(String, Arc<[u8]>)]) -> Vec<u8> {
     out
 }
 
-/// Show the browser's file picker; `then` gets the picked files' table paths once they are read.
-pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Vec<String>) + 'static) -> Result<(), JsValue> {
+/// Show the browser's file picker; no file enters the table before the intake decision.
+pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Result<Vec<PickedBytes>, String>) + 'static) -> Result<(), JsValue> {
+    choose(accept, multiple, move |picked| read_picked(picked, then))
+}
+
+/// Return File snapshots without reading a payload; an Open decision can still be pending.
+pub(crate) fn choose(accept: &str, multiple: bool, then: impl FnOnce(Vec<web_sys::File>) + 'static) -> Result<(), JsValue> {
     let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
     let input: web_sys::HtmlInputElement = doc.create_element("input")?.dyn_into()?;
     input.set_type("file");
@@ -270,27 +301,51 @@ pub fn pick(accept: &str, multiple: bool, then: impl FnOnce(Vec<String>) + 'stat
     let inp = input.clone();
     let on_change = Closure::once_into_js(move || {
         let Some(list) = inp.files() else { return };
-        read_files((0..list.length()).filter_map(|i| list.get(i)).collect(), then);
+        then((0..list.length()).filter_map(|i| list.get(i)).collect());
     });
     input.add_event_listener_with_callback("change", on_change.unchecked_ref())?;
     input.click();
     Ok(())
 }
 
-/// Read browser files into the table (asynchronously); `then` gets their table paths.
-pub fn read_files(picked: Vec<web_sys::File>, then: impl FnOnce(Vec<String>) + 'static) {
+pub type PickedBytes = (String, Arc<[u8]>);
+
+/// Read a whole selection or drop without touching the table. A partial read cannot open a project.
+pub fn read_picked(picked: Vec<web_sys::File>, then: impl FnOnce(Result<Vec<PickedBytes>, String>) + 'static) {
     wasm_bindgen_futures::spawn_local(async move {
-        let mut paths = Vec::new();
-        for f in picked {
-            match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
-                Ok(buf) => {
-                    let path = path_for(&f.name());
-                    put(&path, js_sys::Uint8Array::new(&buf).to_vec().into());
-                    paths.push(path);
-                }
-                Err(e) => log::warn!("cannot read {}: {e:?}", f.name()),
+        let mut names = std::collections::BTreeSet::new();
+        for file in &picked {
+            let name = file.name();
+            if !names.insert(name.clone()) {
+                return then(Err(format!("Two files are named ‘{name}’. Rename one or import them separately.")));
             }
         }
-        then(paths);
+        let mut staged = Vec::new();
+        for file in picked {
+            let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
+                return then(Err(format!("Could not read {}. Choose the files again.", file.name())));
+            };
+            staged.push((file.name(), js_sys::Uint8Array::new(&buf).to_vec().into()));
+        }
+        then(Ok(staged));
     });
+}
+
+/// Put companion media in a single folder (keeping image sequences together). Existing footage
+/// of the same name is not replaced.
+pub fn keep_footage(named: Vec<PickedBytes>) -> Vec<String> {
+    if named.is_empty() {
+        return Vec::new();
+    }
+    let folder = STORE.free_folder(&named);
+    let paths = named
+        .into_iter()
+        .map(|(name, data)| {
+            let path = format!("{folder}/{name}");
+            put(&path, data);
+            path
+        })
+        .collect();
+    crate::storage::request_after_edit();
+    paths
 }
